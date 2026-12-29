@@ -22,7 +22,7 @@ Java reads gameplay and UI state from the host and marshals it into stable recor
 
 ## Toolchain and workflow
 
-The inspected Blood source checkout is `847b0aadfce2107e6e375c7e89cea444bdc81331`. Treat it as the documentation reference until the first milestone pins a matching working compiler and sysroot. Windows x64 is experimental upstream. Blood documents Clang 16+, `lld-link`, the Visual Studio C++ desktop tools, and a Windows SDK for native Windows builds. Use a matching official release if available or follow Blood's bootstrap guide. [Blood Windows bootstrap](https://github.com/anomalyco/blood/blob/847b0aadfce2107e6e375c7e89cea444bdc81331/docs/windows-bootstrap.md)
+The Blood documentation reference is `847b0aadfce2107e6e375c7e89cea444bdc81331`. The [milestone 0 record](MILESTONE-0.md) identifies the released compiler and sysroot verified on Windows x64. Windows x64 is experimental upstream. Blood documents Clang 16+, `lld-link`, the Visual Studio C++ desktop tools, and a Windows SDK for native Windows builds. [Blood Windows bootstrap](https://github.com/anomalyco/blood/blob/847b0aadfce2107e6e375c7e89cea444bdc81331/docs/windows-bootstrap.md)
 
 From the future Blood package directory, the standard workflow will be:
 
@@ -36,4 +36,4 @@ blood lint
 blood build <package> --emit cdylib --emit-header <output-header> -o <output-library>
 ```
 
-The Fabric side will use the Gradle wrapper for client launch and packaging once scaffolded. Produce the native binary from source in CI and bundle it for the matching platform. Run pure Blood checks on each change and native ABI smoke tests on Windows. Use a GPU-equipped run for visual and presentation checks. Keep GPU and clean-client release verification explicit when hosted CI cannot perform them.
+Use `./gradlew.bat runClient` on Windows to launch the Fabric development client. Produce the native binary from source in CI and bundle it for the matching platform. Run pure Blood checks on each change and native ABI smoke tests on Windows. Use a GPU-equipped run for visual and presentation checks. Keep GPU and clean-client release verification explicit when hosted CI cannot perform them.
