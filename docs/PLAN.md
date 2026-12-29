@@ -4,7 +4,7 @@ Target Minecraft Java Edition **26.4** on Fabric. Start with **Windows x64 and V
 
 The immediate goal is the first reproducible vanilla-versus-Blood benchmark. Capture the vanilla baseline during milestone 1 while proving the native path. In milestone 2, prioritize a fixed scene with opaque and cutout terrain, matching visible work and settings across both paths. Run a fixed warm-up and repeated samples on the same hardware, and report median and 95th-percentile frame times, the passes measured, and any parity gaps. Use whole-frame timings for performance comparisons once both paths do equivalent work. Until then, report timings for comparable passes. Continue broader scene and feature coverage after this first measurement.
 
-After each milestone passes its exit gate, commit the verification record and push the milestone branch to GitHub before starting the next milestone.
+After each milestone passes its exit gate, commit the verification record, integrate the milestone branch into `main`, and push `main` to GitHub before starting the next milestone.
 
 | Milestone | Work and exit gate |
 | --- | --- |
