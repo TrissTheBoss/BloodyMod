@@ -12,7 +12,7 @@ After each milestone passes its exit gate, commit the verification record, integ
 | 1. Native feasibility | Build a standalone Blood DLL with a generated header. Load it in the Fabric client and verify ABI version, structured input, thread entry/exit, trap reporting and explicit disposal. In a standalone Blood draw probe, exercise Vulkan loader dispatch, representative structure layouts, shader compilation, and a validated draw. Then prove clear, draw, and present in the Minecraft window under an opt-in hook. Confirm a single presentation owner, resize, shutdown, and startup fallback. |
 | 2. First playable route | Render opaque and cutout terrain with Blood-generated meshes, atlas textures, camera transforms, culling and light sampling. Handle chunk updates and dimension changes. Compare a fixed scene against vanilla. Write down any passes still routed to vanilla in the experimental mode. |
 | 3. Complete world renderer | Add transparent blocks and fluids, sky and weather, entities and block entities, particles, shadows and effects, first-person hands, and post-processing. Test ordering, light and fog settings, and resource-pack reloads. Remove vanilla ownership pass by pass as each passes its checks. |
-| 4. Complete client renderer | Cover HUD, text, menus, tooltips, overlays and debug views. Test GUI scale, accessibility visuals, screenshots, window modes, and teardown. Trace a menu frame and an in-world frame to confirm Blood owns rendering and presentation end to end. |
+| 4. Complete client renderer | Cover HUD, text, menus, tooltips, overlays and debug views. Ship the Blood UI settings overhaul described below. Test GUI scale, accessibility visuals, screenshots, window modes, and teardown. Trace a menu frame and an in-world frame to confirm Blood owns rendering and presentation end to end. |
 | 5. Release validation | Package the native library with the mod and test install on a clean client without Blood installed. Run parity, stability, and performance checks. Publish the exact support matrix and compatibility limits. Evaluate Linux, macOS and OpenGL against the same ownership and acceptance gates before advertising them. |
 
 ## Validation
@@ -21,6 +21,14 @@ After each milestone passes its exit gate, commit the verification record, integ
 - Record median and 95th-percentile frame times, chunk rebuild time, allocations and GPU memory. Define release budgets from the vanilla baseline before tuning.
 - Run repeated startup, resize, fullscreen, resource reload, world join and leave, and shutdown loops. Check Vulkan validation output, lost-device handling where testable, and resource retirement after completed GPU work.
 - Maintain a pass and hook checklist that includes resource packs and Fabric rendering integrations. Advertise integrations only after testing them. A backend-only swap or a terrain-only demo does not meet the full renderer goal.
+
+## Blood UI settings overhaul
+
+Start after the first comparable terrain benchmark. Build the in-game settings screen with Blood's `pkg/ui`, using its scene, layout, widgets and focus handling inside the existing Minecraft window. The upstream Windows desktop host owns a separate Win32 and D3D12 stack. Prototype the lower-level `ui.Scene` path and a Blood adapter that routes drawing into the game's Vulkan frame and supplies text measurement and input. The first gate is a responsive embedded screen at multiple GUI scales with keyboard and pointer input and Escape returning to the previous screen. [Blood UI package](https://github.com/anomalyco/blood/tree/847b0aadfce2107e6e375c7e89cea444bdc81331/pkg/ui)
+
+1. Start with video and renderer settings. Blood owns the settings layout, navigation, validation, and Apply, Cancel and reset behavior. Java opens and closes the screen, translates input and viewport changes, and reads or applies Minecraft options on the client thread through versioned records. Minecraft remains the persistence owner for its options. Blood owns BloodyMod's renderer preferences.
+2. Verify keyboard-only operation, focus order, localized text, resizing and UI scaling with headless Blood UI tests and in-client checks. Test applying and cancelling changes, loading existing options, restarting, and recovering from failed resource or display changes. Provide a timed confirmation and rollback for display-mode changes.
+3. Keep the new screen opt-in until those checks pass. Cover the remaining settings categories during milestone 4, with vanilla options available as the fallback during the transition.
 
 ## Agent cost pilot
 
