@@ -2,6 +2,10 @@
 
 Target Minecraft Java Edition **26.4** on Fabric. Start with **Windows x64 and Vulkan 1.2**, since Windows is the development host and Vulkan is the game's default backend. Mojang also supports OpenGL fallback. Track platform and backend coverage separately from feature parity. Fabric's published starting versions are Loom 1.19, Gradle 9.8.0 and Loader 0.20.1. Verify and pin exact artifact versions during the first milestone. [Mojang 26.4 release notes](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-4) · [Fabric 26.4 guidance](https://www.fabricmc.net/2026/12/08/264.html)
 
+The immediate goal is the first reproducible vanilla-versus-Blood benchmark. Capture the vanilla baseline during milestone 1 while proving the native path. In milestone 2, prioritize a fixed scene with opaque and cutout terrain, matching visible work and settings across both paths. Run a fixed warm-up and repeated samples on the same hardware, and report median and 95th-percentile frame times, the passes measured, and any parity gaps. Use whole-frame timings for performance comparisons once both paths do equivalent work. Until then, report timings for comparable passes. Continue broader scene and feature coverage after this first measurement.
+
+After each milestone passes its exit gate, commit the verification record and push the milestone branch to GitHub before starting the next milestone.
+
 | Milestone | Work and exit gate |
 | --- | --- |
 | 0. Toolchain and hook inventory | Run the chosen Blood compiler and standard library together, build a documented example and record the versions. Pin Fabric dependencies and toolchain. Launch an unchanged development client and inventory 26.4 initialization, extraction, rendering, presentation and reload hooks against the actual game. Record which passes and extension points each hook controls. |

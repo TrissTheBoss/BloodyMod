@@ -14,6 +14,8 @@
 - For each native entrypoint, document layout, ownership, length limits, thread requirements and failure handling. Keep ABI headers generated from Blood, verify layout on both sides, and check the Blood trap status immediately on the calling thread.
 - Gate each replacement pass on a reproducible baseline and Blood-path evidence. Keep experimental takeover opt-in until the milestone gates pass. Changes to lifecycle hooks require resize, resource reload, world switch, and shutdown verification as applicable.
 - Keep work in small Git branches with focused commits. Put verification results, affected render passes, and any parity gaps in the GitHub pull request. Never commit game jars, unpacked game assets, credentials, or personal test data.
+- After completing and verifying each milestone, commit its results and push the milestone branch to GitHub before starting the next milestone.
+- Prioritize the shortest path to a meaningful benchmark. Measure vanilla early, then compare the first working Blood render path against equivalent vanilla work in a fixed scene. Report the work each path performs and any parity gaps alongside the timings.
 
 ## Delegation
 
