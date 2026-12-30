@@ -246,7 +246,8 @@ public final class BloodSurface implements GpuSurface {
     public void present() {
         acquired = false;
         try {
-            if (terrainTiming != null && TerrainPassBenchmark.bloodEnabled() && terrainReadyRevision() > 0) {
+            if (terrainTiming != null && TerrainPassBenchmark.bloodEnabled()
+                && TerrainPassBenchmark.cameraReady() && terrainReadyRevision() > 0) {
                 try (var scratch = Arena.ofConfined()) {
                     var elapsed = scratch.allocate(JAVA_LONG);
                     int timingStatus = checked((int) terrainTiming.invokeExact(token, elapsed), "terrain timing");

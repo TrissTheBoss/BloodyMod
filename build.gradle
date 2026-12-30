@@ -43,6 +43,7 @@ loom {
         terrainPassBenchmark {
             inherit client
             runDir 'build/run/terrainPassBenchmark'
+            vmArg '-Dbloodymod.terrainPassFixture=true'
             programArgs '--username', 'BloodyModBench', '--quickPlaySingleplayer', 'BloodyMod Terrain Pass Benchmark'
         }
     }

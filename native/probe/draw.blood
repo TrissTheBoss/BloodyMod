@@ -202,7 +202,8 @@ priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64,
     }
     let rasterization = copy_to_arena(mut arena, Rasterization {
         structure_type: 23, next: 0, flags: 0, depth_clamp: 0, discard: 2 - stage_count,
-        polygon_mode: 0, cull_mode: 0, front_face: 0, depth_bias: 0,
+        // The terrain shader flips clip-space Y before rasterization.
+        polygon_mode: 0, cull_mode: if terrain_input { 2 } else { 0 }, front_face: 0, depth_bias: 0,
         bias_constant: 0.0, bias_clamp: 0.0, bias_slope: 0.0, line_width: 1.0,
     })
     let info = copy_to_arena(mut arena, GraphicsPipelineInfo {

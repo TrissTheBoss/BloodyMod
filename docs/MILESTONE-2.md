@@ -54,3 +54,19 @@ Measured on the same Windows 11, Ryzen 5 5600X and Radeon RX 6800 XT host as mil
 | 3 | 40,521 | 0.0849 | 0.1374 | 2,476 | 0.2143 | 0.2212 |
 
 Across the three trials, Blood's median GPU pass time was 2.35–2.52 times vanilla's. These timings cover the terrain passes on this fixture. Whole-frame performance remains unmeasured on an equivalent workload.
+
+### Back-face culling audit
+
+The original Blood terrain pipeline rasterized both windings. Minecraft's terrain pipeline uses back-face culling. Enabling back-face culling for Blood's terrain pipeline preserved the fixture's front-facing floor, trunks, and canopies in a window capture and reduced the cost of the same draws.
+
+| Trial | Samples with culling | Median (ms) | p95 (ms) |
+| --- | ---: | ---: | ---: |
+| 1 | 2,476 | 0.1474 | 0.1607 |
+| 2 | 2,475 | 0.1470 | 0.1575 |
+| 3 | 2,475 | 0.1470 | 0.1582 |
+
+Compared with the stationary milestone 2 runs above, the Blood median fell by about 31%, leaving it roughly 1.6–1.7 times vanilla's. A repeat with the original DLL was discarded because the player moved. The benchmark launcher now checks the saved spectator pose and invalidates a run if it changes after timing starts.
+
+Both timers cover GPU commands emitted through Vulkan. Minecraft's Java code records and submits native backend work. The original measurements therefore compare GPU workloads and execution conditions. They do not measure Blood against JVM execution speed.
+
+The remaining GPU cost has not been attributed to individual causes. Blood expands each quad into six vertex records and keeps per-section vertex buffers in host-visible, coherent memory. Minecraft uses indexed quad drawing and supports terrain multi-draw. Blood also uses a single-level atlas and runs alongside Minecraft's off-screen renderer. Queue waits and object creation outside the timestamp interval affect frame throughput independently of the measured pass.

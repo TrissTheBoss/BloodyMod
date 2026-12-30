@@ -5,12 +5,15 @@ import com.mojang.renderpearl.api.commands.GpuQueryPool;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import java.util.ArrayList;
 import java.util.Comparator;
+import net.minecraft.client.Minecraft;
+import net.minecraft.util.Mth;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public final class TerrainPassBenchmark {
     private static final Logger LOGGER = LoggerFactory.getLogger("BloodyModBenchmark");
     private static final String MODE = System.getenv("BLOODYMOD_TERRAIN_TIMING");
+    private static final boolean FIXED_FIXTURE = Boolean.getBoolean("bloodymod.terrainPassFixture");
     private static final long WARMUP_NS = 10_000_000_000L;
     private static final long SAMPLE_NS = 15_000_000_000L;
     private static final int TRIALS = 3;
@@ -22,15 +25,16 @@ public final class TerrainPassBenchmark {
     private static int recording = -1;
     private static long started;
     private static int trial;
+    private static boolean invalidated;
 
     private TerrainPassBenchmark() {}
 
     static boolean bloodEnabled() {
-        return "blood".equals(MODE) && trial < TRIALS;
+        return "blood".equals(MODE) && trial < TRIALS && !invalidated;
     }
 
     public static void beginVanilla(RenderPass pass) {
-        if (!"vanilla".equals(MODE) || trial == TRIALS) {
+        if (!"vanilla".equals(MODE) || trial == TRIALS || invalidated || !cameraReady()) {
             return;
         }
         var device = RenderSystem.getDevice();
@@ -69,7 +73,10 @@ public final class TerrainPassBenchmark {
     }
 
     static void sample(long elapsedNs) {
-        if (elapsedNs <= 0 || trial == TRIALS) {
+        if (trial == TRIALS || invalidated) {
+            return;
+        }
+        if (elapsedNs <= 0) {
             return;
         }
         long now = System.nanoTime();
@@ -88,6 +95,25 @@ public final class TerrainPassBenchmark {
             samples.clear();
             started = now;
         }
+    }
+
+    static boolean cameraReady() {
+        if (!FIXED_FIXTURE || fixedCamera()) {
+            return true;
+        }
+        if (started != 0) {
+            invalidated = true;
+            samples.clear();
+            LOGGER.warn("{} terrain GPU run invalidated because the fixture camera moved", MODE);
+        }
+        return false;
+    }
+
+    private static boolean fixedCamera() {
+        var player = Minecraft.getInstance().player;
+        return player != null && player.isSpectator() && player.distanceToSqr(0.5, 84.0, 0.5) < 1e-8
+            && Math.abs(Mth.wrapDegrees(player.getYRot())) < 0.001f
+            && Math.abs(player.getXRot() - 45.0f) < 0.001f;
     }
 
     private static long percentile(double fraction) {
