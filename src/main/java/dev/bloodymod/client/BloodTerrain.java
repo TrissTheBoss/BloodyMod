@@ -84,7 +84,12 @@ final class BloodTerrain implements AutoCloseable {
             int x = section.x * 16;
             int y = section.y * 16;
             int z = section.z * 16;
+            var profile = surface.frameProfile();
+            long start = profile == null ? 0 : System.nanoTime();
             long count = TerrainSectionSnapshot.extract(client, x, y, z, cells, quads);
+            if (profile != null) {
+                profile.extractNs += System.nanoTime() - start;
+            }
             if (count < 0) {
                 postponed.add(section);
                 continue;

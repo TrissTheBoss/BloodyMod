@@ -46,6 +46,11 @@ public final class BloodSurface implements GpuSurface {
     private final MethodHandle clearTerrain;
     private final MethodHandle retainTerrain;
     private final MethodHandle terrainTiming;
+    private final MethodHandle profileCall;
+    private BloodFrameProfile profile;
+    private long timingRevision;
+    private long timingCandidate;
+    private long timingCandidateSince;
     private BloodTerrain terrain;
     private long token;
     private Configuration configuration;
@@ -78,6 +83,8 @@ public final class BloodSurface implements GpuSurface {
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         terrainTiming = TerrainPassBenchmark.bloodEnabled() ? bind(exports, "bloodymod_terrain_timing",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS)) : null;
+        profileCall = System.getenv("BLOODYMOD_FRAME_PROFILE") == null ? null : bind(exports,
+            "bloodymod_frame_profile", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS));
     }
 
     public static GpuSurface tryOpen(Window window, Runnable stopClient) {
@@ -94,6 +101,10 @@ public final class BloodSurface implements GpuSurface {
         try {
             surface = new BloodSurface(Path.of(dll), stopClient);
             surface.open(window, Path.of(shaderPath).toAbsolutePath().toString());
+            if (surface.profileCall != null) {
+                surface.profile = new BloodFrameProfile(Path.of(System.getenv("BLOODYMOD_FRAME_PROFILE")));
+                surface.readFrameProfile();
+            }
             if ("1".equals(System.getenv("BLOODYMOD_TERRAIN"))) {
                 surface.terrain = new BloodTerrain();
             }
@@ -171,6 +182,17 @@ public final class BloodSurface implements GpuSurface {
         return terrain == null ? 0 : terrain.lastRetained();
     }
 
+    BloodFrameProfile frameProfile() {
+        return profile;
+    }
+
+    private void readFrameProfile() throws Throwable {
+        int status = checked((int) profileCall.invokeExact(token, profile.nativeSample), "frame profile");
+        if (status != SUCCESS) {
+            throw new IllegalStateException("Blood frame profile returned " + status);
+        }
+    }
+
     public void markTerrainDirty(int x, int y, int z) {
         if (terrain != null && !failed) {
             terrain.markDirty(x, y, z);
@@ -179,10 +201,15 @@ public final class BloodSurface implements GpuSurface {
 
     void uploadTerrainSection(int x, int y, int z, MemorySegment cells, MemorySegment quads, long count) {
         try {
+            long start = profile == null ? 0 : System.nanoTime();
             int status = checked((int) uploadSection.invokeExact(token, x, y, z, cells,
                 (long) TerrainSectionSnapshot.CELL_COUNT, quads, count), "section upload");
             if (status != SUCCESS) {
                 throw new IllegalStateException("Blood section upload returned " + status);
+            }
+            if (profile != null) {
+                profile.sectionCallNs += System.nanoTime() - start;
+                profile.rebuilt++;
             }
         } catch (Throwable failure) {
             throw new IllegalStateException("Blood could not upload a terrain section", failure);
@@ -237,6 +264,10 @@ public final class BloodSurface implements GpuSurface {
     }
 
     private void applyConfiguration(Configuration desired) throws Throwable {
+        if (timingRevision != 0 && configuration != null
+            && (desired.width() != configuration.width() || desired.height() != configuration.height())) {
+            TerrainPassBenchmark.invalidateBlood("the framebuffer changed");
+        }
         int status = checked((int) resize.invokeExact(token, desired.width(), desired.height()), "resize");
         if (status == RECONFIGURE) {
             throw new SurfaceException("Blood surface has zero framebuffer extent");
@@ -266,8 +297,13 @@ public final class BloodSurface implements GpuSurface {
     public void present() {
         acquired = false;
         try {
+            long revision = terrainReadyRevision();
+            if (timingRevision != 0 && timingRevision != revision) {
+                TerrainPassBenchmark.invalidateBlood("terrain readiness or revision changed");
+            }
             if (terrainTiming != null && TerrainPassBenchmark.bloodEnabled()
-                && TerrainPassBenchmark.cameraReady() && terrainReadyRevision() > 0) {
+                && TerrainPassBenchmark.cameraReady() && stableTerrainForTiming(revision)) {
+                timingRevision = revision;
                 try (var scratch = Arena.ofConfined()) {
                     var elapsed = scratch.allocate(JAVA_LONG);
                     int timingStatus = checked((int) terrainTiming.invokeExact(token, elapsed), "terrain timing");
@@ -278,7 +314,15 @@ public final class BloodSurface implements GpuSurface {
                 }
             }
             int status = checked((int) present.invokeExact(token), "present");
+            if (profile != null) {
+                long now = System.nanoTime();
+                readFrameProfile();
+                profile.record(status == SUCCESS, now);
+            }
             if (status == RECONFIGURE) {
+                if (timingRevision != 0) {
+                    TerrainPassBenchmark.invalidateBlood("the swapchain needed reconfiguration");
+                }
                 suboptimal = true;
             } else if (status != SUCCESS) {
                 throw new IllegalStateException("Blood surface present returned " + status);
@@ -289,6 +333,18 @@ public final class BloodSurface implements GpuSurface {
         } catch (Throwable failure) {
             fail(failure);
         }
+    }
+
+    private boolean stableTerrainForTiming(long revision) {
+        if (timingRevision != 0) {
+            return revision == timingRevision;
+        }
+        long now = System.nanoTime();
+        if (revision != timingCandidate) {
+            timingCandidate = revision;
+            timingCandidateSince = now;
+        }
+        return revision != 0 && now - timingCandidateSince >= 1_000_000_000L;
     }
 
     @Override
@@ -306,6 +362,14 @@ public final class BloodSurface implements GpuSurface {
         } catch (Throwable failure) {
             LOGGER.error("Blood surface disposal failed", failure);
         } finally {
+            if (profile != null) {
+                try {
+                    profile.close();
+                } catch (java.io.IOException failure) {
+                    LOGGER.error("Blood could not close the frame profile", failure);
+                }
+                profile = null;
+            }
             if (terrain != null) {
                 terrain.close();
                 terrain = null;

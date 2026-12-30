@@ -1,0 +1,26 @@
+namespace vulkan_probe
+
+@repr(C)
+@derive(Copy)
+pub struct FrameProfile {
+    pub mesh_ns: u64 = 0
+    pub upload_ns: u64 = 0
+    pub acquire_ns: u64 = 0
+    pub setup_ns: u64 = 0
+    pub record_ns: u64 = 0
+    pub submit_ns: u64 = 0
+    pub idle_ns: u64 = 0
+    pub present_ns: u64 = 0
+    pub slot_wait_ns: u64 = 0
+}
+
+@export("bloodymod_frame_profile")
+pub fn frame_profile(token: u64, mut output: FrameProfile) -> i32 {
+    output = FrameProfile {}
+    std.hot.try_with_box_mut<WindowRenderer, i32>(token) { window =>
+        window.profiling = true
+        output = window.profile
+        window.profile = FrameProfile {}
+        0
+    } ?? INVALID_SURFACE
+}

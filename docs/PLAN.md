@@ -21,7 +21,9 @@ Milestones 0–2 are complete. The [milestone 2 record](MILESTONE-2.md) establis
 
 ## 2A. Frame resources and incremental streaming
 
-The first implementation slice adds incremental region updates and shared snapshot preflight. It keeps resident meshes and pending dirty work for overlapping sections. This uses the existing synchronous resource lifetime contract.
+The first implementation slice added incremental region updates and shared snapshot preflight under the original synchronous lifetime contract. It keeps resident meshes and pending dirty work for overlapping sections.
+
+The follow-up adds the frame profile, reusable Vulkan resources, two frame slots and submission-based terrain retirement. See the [2A verification record](MILESTONE-2A.md) for measurements and remaining scope.
 
 1. Instrument the current path before changing it. Measure host snapshot capture and transport, Blood meshing, upload, Vulkan command recording and object creation, synchronization waits, GPU pass duration and presentation. Count draw calls, Vulkan allocations, resident bytes, and sections retained, queued, rebuilt and evicted. Establish a before/after baseline for both stationary and moving cameras.
 2. Harden timing trials. Pin the rendered camera position, orientation and projection, framebuffer dimensions, relevant graphics settings, world and ready terrain revision. Tag each asynchronous timing result with the submitting frame and terrain revision. Invalidate on a dirty or unready interval, a revision change, pause or fixture change. Discard stale query results, require a minimum valid sample count and repeat the complete warm-up after invalidation.

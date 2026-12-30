@@ -13,6 +13,7 @@ priv extern service Wsi {
     @indirect fn images(address: u64, device: u64, swapchain: u64, mut count: u32, output: u64) -> i32
     @indirect fn acquire(address: u64, device: u64, swapchain: u64, timeout: u64, semaphore: u64, fence: u64, mut index: u32) -> i32
     @indirect fn fence_wait(address: u64, device: u64, count: u32, fences: u64, all: u32, timeout: u64) -> i32
+    @indirect fn fence_reset(address: u64, device: u64, count: u32, fences: u64) -> i32
     @indirect fn present(address: u64, queue: u64, info: u64) -> i32
 }
 
@@ -36,7 +37,6 @@ priv struct WindowRenderer {
     priv pipeline: u64
     priv atlas: Option<GpuImage>
     priv atlas_binding: Option<AtlasBinding>
-    priv depth: Option<GpuImage>
     priv terrain_vertex: u64
     priv terrain_fragment: u64
     priv terrain_layout: u64
@@ -46,6 +46,14 @@ priv struct WindowRenderer {
     priv timestamp_bits: u32
     priv measure_terrain: bool
     priv terrain_ns: u64
+    priv profiling: bool
+    priv profile: FrameProfile
+    priv targets: Vec<FrameTarget>
+    priv frames: Vec<FrameSlot>
+    priv frame_index: u64
+    priv submitted: u64
+    priv completed: u64
+    priv retired: Vec<RetiredSection>
 }
 
 priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module: u64, shader_path: std.ffi.CStr) -> WindowRenderer
@@ -121,10 +129,11 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
         library: library, resolver: resolver, instance: instance, surface: surface, physical: physical,
         device: device, queue: queue, family: family, vertex: vertex, fragment: fragment,
         swapchain: 0, width: 0, height: 0, format: 0, pass: 0, layout: 0, pipeline: 0,
-        atlas: .None, atlas_binding: .None, depth: .None,
+        atlas: .None, atlas_binding: .None,
         terrain_vertex: terrain_vertex, terrain_fragment: terrain_fragment, terrain_layout: 0,
         terrain_pipeline: 0, sections: [], camera: .None, timestamp_bits: timestamp_bits,
-        measure_terrain: false, terrain_ns: 0,
+        measure_terrain: false, terrain_ns: 0, profiling: false, profile: FrameProfile {},
+        targets: [], frames: [], frame_index: 0, submitted: 0, completed: 0, retired: [],
     }
 }
 
@@ -135,25 +144,40 @@ priv fn drop_device_object(device: Device, name: std.ffi.CStr, object: u64) need
 }
 
 priv fn drop_swapchain(mut window: WindowRenderer) needs { Vulkan, Draw } {
+    for target in window.targets {
+        drop_device_object(window.device, c"vkDestroyFramebuffer", target.framebuffer)
+        drop_device_object(window.device, c"vkDestroyImageView", target.view)
+        drop_device_object(window.device, c"vkDestroySemaphore", target.finished)
+        destroy_image(window.device, target.depth)
+    }
+    window.targets.clear()
     drop_device_object(window.device, c"vkDestroyPipeline", window.terrain_pipeline)
     drop_device_object(window.device, c"vkDestroyPipelineLayout", window.terrain_layout)
     drop_device_object(window.device, c"vkDestroyPipeline", window.pipeline)
     drop_device_object(window.device, c"vkDestroyPipelineLayout", window.layout)
     drop_device_object(window.device, c"vkDestroyRenderPass", window.pass)
     drop_device_object(window.device, c"vkDestroySwapchainKHR", window.swapchain)
-    if window.depth is .Some(depth) { destroy_image(window.device, depth) }
     window.swapchain = 0
     window.pipeline = 0
     window.layout = 0
     window.pass = 0
     window.terrain_pipeline = 0
     window.terrain_layout = 0
-    window.depth = .None
 }
 
 priv fn close_window_renderer(move window: WindowRenderer) needs { Vulkan, Draw, Loader } {
+    let idle = Vulkan.proc(window.device.resolver, window.device.handle, c"vkQueueWaitIdle")
+    if idle != 0 { let _ = Draw.wait_idle(idle, window.queue) }
+    window.completed = window.submitted
     drop_swapchain(mut window)
+    for frame in window.frames {
+        drop_device_object(window.device, c"vkDestroyFence", frame.fence)
+        drop_device_object(window.device, c"vkDestroySemaphore", frame.acquire)
+        drop_device_object(window.device, c"vkDestroyCommandPool", frame.pool)
+        drop_device_object(window.device, c"vkDestroyQueryPool", frame.query)
+    }
     clear_sections(mut window)
+    collect_retired(mut window)
     if window.atlas_binding is .Some(binding) { destroy_atlas_binding(window.device, binding) }
     if window.atlas is .Some(atlas) { destroy_image(window.device, atlas) }
     drop_device_object(window.device, c"vkDestroyShaderModule", window.fragment)
@@ -200,6 +224,15 @@ priv fn configure_window(mut arena: std.arena.SlabArena, mut window: WindowRende
     let h = if caps.height == std.u32.MAX { std.num.clamp(height, caps.min_height, caps.max_height) } else { caps.height }
     if w == 0 || h == 0 || (caps.usage & 16) == 0 || (caps.alpha & 1) == 0 { fail .FailedCall }
     let format = surface_format(mut arena, window)?
+    if window.swapchain != 0 {
+        check(Draw.wait_idle(device_proc(window.device, c"vkQueueWaitIdle")?, window.queue))?
+        window.completed = window.submitted
+        collect_retired(mut window)
+        for i in 0..window.frames.len() {
+            window.frames[i].serial = 0
+            window.frames[i].measured = false
+        }
+    }
     drop_swapchain(mut window)
     errdefer drop_swapchain(mut window)
     let images = if caps.max_images != 0 && caps.min_images >= caps.max_images { caps.min_images } else { caps.min_images + 1 }
@@ -213,10 +246,13 @@ priv fn configure_window(mut arena: std.arena.SlabArena, mut window: WindowRende
     window.width = w
     window.height = h
     window.format = format.format
-    let properties = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceMemoryProperties"))?
-    window.depth = .Some(allocate_image(mut arena, window, properties, w, h, 124, 32, 2)?)
     build_color_pipeline(mut arena, mut window)?
     build_terrain_pipeline(mut arena, mut window)?
+    build_frame_targets(mut arena, mut window)?
+    while window.frames.len() < 2 {
+        let frame = build_frame_command(mut arena, window)?
+        window.frames.push(move frame)
+    }
 }
 
 priv fn build_color_pipeline(mut arena: std.arena.SlabArena, mut window: WindowRenderer)

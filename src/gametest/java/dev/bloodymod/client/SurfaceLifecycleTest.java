@@ -72,6 +72,15 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
             }
             if (liveTerrain) {
                 context.waitFor(client -> terrainRevision(client) > 0);
+                if ("1".equals(System.getenv("BLOODYMOD_TEST_RESIZE"))) {
+                    var original = context.computeOnClient(client -> new int[] {
+                        client.getWindow().getWidth(), client.getWindow().getHeight()
+                    });
+                    context.runOnClient(client -> client.getWindow().setWindowed(1064, 660));
+                    context.waitFor(client -> client.getWindow().getWidth() != original[0]
+                        || client.getWindow().getHeight() != original[1]);
+                    LOGGER.info("Blood client resized while terrain was resident");
+                }
                 long beforeReload = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
                 var worldReload = context.computeOnClient(Minecraft::reloadResourcePacks);
                 context.waitFor(client -> worldReload.isDone());
@@ -82,6 +91,18 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
                 world.getServer().runCommand("setblock -8 75 8 minecraft:gold_block");
                 context.waitFor(client -> terrainRevision(client) > initial);
                 LOGGER.info("Blood refreshed terrain after a block update");
+                boolean profiling = context.computeOnClient(client -> {
+                    var profile = terrainSurface(client).frameProfile();
+                    if (profile == null) {
+                        return false;
+                    }
+                    profile.phase("stationary");
+                    return true;
+                });
+                if (profiling) {
+                    context.waitFor(client -> terrainSurface(client).frameProfile().frames >= 120);
+                    context.runOnClient(client -> terrainSurface(client).frameProfile().phase("moving"));
+                }
                 long beforeMove = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
                 world.getServer().runCommand("tp @p 16.5 87 0.5 45 45");
                 context.waitFor(client -> client.player != null && client.player.getX() > 16
@@ -92,6 +113,15 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
                     throw new IllegalStateException("Expected 100 resident sections after a one-section move, got " + retained);
                 }
                 LOGGER.info("Blood retained {} resident sections after a one-section move", retained);
+                if (profiling) {
+                    for (int x : new int[] {0, 16, 0, 16, 0, 16}) {
+                        long beforeStep = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
+                        world.getServer().runCommand("tp @p " + (x + 0.5) + " 87 0.5 45 45");
+                        context.waitFor(client -> client.player != null && client.player.getX() == x + 0.5
+                            && terrainRevision(client) > beforeStep);
+                    }
+                    context.runOnClient(client -> terrainSurface(client).frameProfile().phase("unlabeled"));
+                }
                 long beforeSwitch = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
                 world.getServer().runCommand("execute in minecraft:the_nether run tp @p 0 96 0");
                 context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.NETHER)
@@ -116,8 +146,12 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
     }
 
     private static long terrainRevision(Minecraft client) {
+        return terrainSurface(client).terrainReadyRevision();
+    }
+
+    private static BloodSurface terrainSurface(Minecraft client) {
         if (((MinecraftSurfaceAccess) client).bloodymod$windowSurface() instanceof BloodSurface surface) {
-            return surface.terrainReadyRevision();
+            return surface;
         }
         throw new IllegalStateException("The live terrain test requires the opt-in Blood surface");
     }

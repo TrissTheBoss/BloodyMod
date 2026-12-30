@@ -4,79 +4,73 @@ priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRendere
     needs { Vulkan, Wsi, Draw, Buffer, Descriptor, Timestamp, std.Unsafe } fails { DrawError } {
     window.terrain_ns = 0
     let device = window.device
-    let images_proc = device_proc(device, c"vkGetSwapchainImagesKHR")?
+    let slot = window.frame_index
+    if window.measure_terrain && window.frames[slot].query == 0 {
+        window.frames[slot].query = timestamp_pool(mut arena, window)?
+    }
+    let frame = window.frames[slot]
+    let start = if window.profiling { std.perf.now_ns() } else { 0 }
+    let fences = copy_to_arena(mut arena, frame.fence)
+    if frame.serial != 0 {
+        let wait = device_proc(device, c"vkWaitForFences")?
+        check(Wsi.fence_wait(wait, device.handle, 1, fences, 1, std.u64.MAX))?
+        window.completed = std.num.max(window.completed, frame.serial)
+        window.frames[slot].serial = 0
+        if frame.measured { window.terrain_ns = elapsed_terrain(mut arena, window, frame.query)? }
+        collect_retired(mut window)
+    }
+    let acquire_start = if window.profiling { std.perf.now_ns() } else { 0 }
+    if window.profiling { window.profile.slot_wait_ns = acquire_start - start }
     let acquire = device_proc(device, c"vkAcquireNextImageKHR")?
-    let wait = device_proc(device, c"vkWaitForFences")?
-    let present = device_proc(device, c"vkQueuePresentKHR")?
-    let idle = device_proc(device, c"vkQueueWaitIdle")?
-
-    let count = 0u32
-    check(Wsi.images(images_proc, device.handle, window.swapchain, mut count, 0))?
-    if count == 0 || count > 32 { fail .FailedCall }
-    let images = arena.alloc_bytes(count.to_u64() * 8, 8)
-    check(Wsi.images(images_proc, device.handle, window.swapchain, mut count, images))?
-    let fence_info = copy_to_arena(mut arena, FenceInfo { structure_type: 8, next: 0, flags: 0 })
-    let fence = device_create(device, device_proc(device, c"vkCreateFence")?, fence_info)?
-    defer drop_device_object(device, c"vkDestroyFence", fence)
     let index = 0u32
-    // A finite timeout also supports surfaces whose forward progress depends on the window system.
-    let acquired = Wsi.acquire(acquire, device.handle, window.swapchain, 1_000_000_000, 0, fence, mut index)
+    let acquired = Wsi.acquire(acquire, device.handle, window.swapchain, 1_000_000_000, frame.acquire, 0, mut index)
     if acquired == OUT_OF_DATE || acquired == 2 { return RETRY_SURFACE }
     if acquired != SUBOPTIMAL { check(acquired)? }
-    let fences = copy_to_arena(mut arena, move fence)
-    check(Wsi.fence_wait(wait, device.handle, 1, fences, 1, std.u64.MAX))?
-    if index >= count { fail .FailedCall }
-    let image = std.ffi.Ptr.from_raw<u64>(images).read_at(index.to_u64())
+    if window.profiling { window.profile.acquire_ns = std.perf.now_ns() - acquire_start }
+    if index.to_u64() >= window.targets.len() { fail .FailedCall }
+    let target = window.targets[index.to_u64()]
+    let ready = copy_to_arena(mut arena, frame.acquire)
+    let finished = copy_to_arena(mut arena, target.finished)
+    let stages = copy_to_arena(mut arena, 65536u32)
+    let measured = record_frame(mut arena, mut window, frame, target.framebuffer)?
+    let buffers = copy_to_arena(mut arena, frame.command)
+    let submit_info = copy_to_arena(mut arena, SubmitInfo {
+        structure_type: 4, next: 0, wait_count: 1, wait_semaphores: ready, wait_stages: stages,
+        buffer_count: 1, buffers: buffers, signal_count: 1, signal_semaphores: finished,
+    })
+    let reset = device_proc(device, c"vkResetFences")?
+    let submit = device_proc(device, c"vkQueueSubmit")?
+    let submit_start = if window.profiling { std.perf.now_ns() } else { 0 }
+    check(Wsi.fence_reset(reset, device.handle, 1, fences))?
+    check(Draw.submit(submit, window.queue, 1, submit_info, frame.fence))?
+    window.submitted += 1
+    window.frames[slot].serial = window.submitted
+    window.frames[slot].measured = measured
+    window.frame_index = (slot + 1) % window.frames.len()
+    if window.profiling { window.profile.submit_ns = std.perf.now_ns() - submit_start }
 
-    render_to_image(mut arena, mut window, image, idle)?
-
-    let swapchain = window.swapchain
-    let swaps = copy_to_arena(mut arena, move swapchain)
+    let swaps = copy_to_arena(mut arena, window.swapchain)
     let indices = copy_to_arena(mut arena, move index)
     let info = copy_to_arena(mut arena, PresentInfo {
-        structure_type: 1000001001, next: 0, wait_count: 0, waits: 0,
+        structure_type: 1000001001, next: 0, wait_count: 1, waits: finished,
         swapchain_count: 1, swapchains: swaps, image_indices: indices, results: 0,
     })
+    let present = device_proc(device, c"vkQueuePresentKHR")?
+    let present_start = if window.profiling { std.perf.now_ns() } else { 0 }
     let presented = Wsi.present(present, window.queue, info)
-    check(Draw.wait_idle(idle, window.queue))?
+    if window.profiling { window.profile.present_ns = std.perf.now_ns() - present_start }
     if presented == OUT_OF_DATE || presented == SUBOPTIMAL { return RETRY_SURFACE }
     check(presented)?
     if acquired == SUBOPTIMAL { return RETRY_SURFACE }
     0
 }
-
-priv fn render_to_image(mut arena: std.arena.SlabArena, mut window: WindowRenderer, image: u64, idle: u64)
+priv fn record_frame(mut arena: std.arena.SlabArena, mut window: WindowRenderer, frame: FrameSlot, framebuffer: u64) -> bool
     needs { Vulkan, Draw, Buffer, Descriptor, Timestamp, std.Unsafe } fails { DrawError } {
     let device = window.device
-    let view_info = copy_to_arena(mut arena, ImageViewInfo {
-        structure_type: 15, next: 0, flags: 0, image: image, view_type: 1, format: window.format,
-        r: 0, g: 0, b: 0, a: 0, aspect: 1, base_mip: 0, levels: 1, base_layer: 0, layers: 1,
-    })
-    let view = device_create(device, device_proc(device, c"vkCreateImageView")?, view_info)?
-    defer drop_device_object(device, c"vkDestroyImageView", view)
-    let .Some(depth) = window.depth else { fail .FailedCall }
-    let views = arena.alloc_bytes(16, 8)
-    let attachments = std.ffi.MutPtr.from_raw<u64>(views)
-    attachments.write_at(0, move view)
-    let depth_view = depth.view
-    attachments.write_at(1, move depth_view)
-    let framebuffer_info = copy_to_arena(mut arena, FramebufferInfo {
-        structure_type: 37, next: 0, flags: 0, render_pass: window.pass, attachment_count: 2,
-        attachments: views, width: window.width, height: window.height, layers: 1,
-    })
-    let framebuffer = device_create(device, device_proc(device, c"vkCreateFramebuffer")?, framebuffer_info)?
-    defer drop_device_object(device, c"vkDestroyFramebuffer", framebuffer)
-    let pool_info = copy_to_arena(mut arena, CommandPoolInfo {
-        structure_type: 39, next: 0, flags: 0, family: window.family,
-    })
-    let pool = device_create(device, device_proc(device, c"vkCreateCommandPool")?, pool_info)?
-    defer drop_device_object(device, c"vkDestroyCommandPool", pool)
-    let allocate_info = copy_to_arena(mut arena, CommandAllocateInfo {
-        structure_type: 40, next: 0, pool: pool, level: 0, count: 1,
-    })
-    let allocate = device_proc(device, c"vkAllocateCommandBuffers")?
-    let command = 0u64
-    check(Draw.allocate(allocate, device.handle, allocate_info, mut command))?
+    let setup_start = if window.profiling { std.perf.now_ns() } else { 0 }
+    let command = frame.command
+    let reset = device_proc(device, c"vkResetCommandPool")?
+    check(Draw.reset_pool(reset, device.handle, frame.pool, 0))?
     let clear = arena.alloc_bytes(32, 4)
     let clear_values = std.ffi.MutPtr.from_raw<ClearColor>(clear)
     clear_values.write_at(0, ClearColor { red: 0.02, green: 0.04, blue: 0.12, alpha: 1.0 })
@@ -87,23 +81,19 @@ priv fn render_to_image(mut arena: std.arena.SlabArena, mut window: WindowRender
         width: window.width, height: window.height, clear_count: 2, clear_values: clear,
     }
     let terrain = window.terrain_pipeline != 0 && window.camera.is_some() && !window.sections.is_empty()
-    let pool = if terrain { timestamp_pool(mut arena, window)? } else { 0 }
+    let pool = if terrain && window.measure_terrain { frame.query } else { 0 }
     window.measure_terrain = false
-    defer drop_device_object(device, c"vkDestroyQueryPool", pool)
+    let record_start = if window.profiling { std.perf.now_ns() } else { 0 }
     if terrain {
         record_terrain(mut arena, window, command, move pass_info, pool)?
     } else {
         record_triangle(mut arena, device, command, move pass_info, window.pipeline, .None)?
     }
-    let buffers = copy_to_arena(mut arena, move command)
-    let info = copy_to_arena(mut arena, SubmitInfo {
-        structure_type: 4, next: 0, wait_count: 0, wait_semaphores: 0, wait_stages: 0,
-        buffer_count: 1, buffers: buffers, signal_count: 0, signal_semaphores: 0,
-    })
-    let submit = device_proc(device, c"vkQueueSubmit")?
-    check(Draw.submit(submit, window.queue, 1, info, 0))?
-    check(Draw.wait_idle(idle, window.queue))?
-    if pool != 0 { window.terrain_ns = elapsed_terrain(mut arena, window, pool)? }
+    if window.profiling {
+        window.profile.setup_ns += record_start - setup_start
+        window.profile.record_ns = std.perf.now_ns() - record_start
+    }
+    pool != 0
 }
 
 priv fn record_terrain(mut arena: std.arena.SlabArena, window: WindowRenderer, command: u64, move render: RenderPassBeginInfo, pool: u64)
@@ -128,4 +118,100 @@ priv fn record_terrain(mut arena: std.arena.SlabArena, window: WindowRenderer, c
     if pool != 0 { Timestamp.write(timestamp, command, 65536, pool, 1) }
     Draw.end_pass(end_pass, command)
     check(Draw.end(end, command))?
+}
+
+@derive(Copy)
+priv struct FrameTarget {
+    priv view: u64
+    priv framebuffer: u64
+    priv finished: u64
+    priv depth: GpuImage
+}
+
+priv fn build_frame_targets(mut arena: std.arena.SlabArena, mut window: WindowRenderer)
+    needs { Vulkan, Wsi, Draw, Buffer, std.Unsafe } fails { DrawError } {
+    let query = device_proc(window.device, c"vkGetSwapchainImagesKHR")?
+    let count = 0u32
+    check(Wsi.images(query, window.device.handle, window.swapchain, mut count, 0))?
+    if count == 0 || count > 32 { fail .FailedCall }
+    let images = arena.alloc_bytes(count.to_u64() * 8, 8)
+    check(Wsi.images(query, window.device.handle, window.swapchain, mut count, images))?
+    let handles = std.ffi.Ptr.from_raw<u64>(images)
+    for i in 0..count.to_u64() {
+        let target = create_frame_target(mut arena, window, handles.read_at(i))?
+        window.targets.push(move target)
+    }
+}
+
+priv fn create_frame_target(mut arena: std.arena.SlabArena, window: WindowRenderer, image: u64) -> FrameTarget
+    needs { Vulkan, Draw, Buffer, std.Unsafe } fails { DrawError } {
+    let device = window.device
+    let view_info = copy_to_arena(mut arena, ImageViewInfo {
+        structure_type: 15, next: 0, flags: 0, image: image, view_type: 1, format: window.format,
+        r: 0, g: 0, b: 0, a: 0, aspect: 1, base_mip: 0, levels: 1, base_layer: 0, layers: 1,
+    })
+    let view = device_create(device, device_proc(device, c"vkCreateImageView")?, view_info)?
+    errdefer drop_device_object(device, c"vkDestroyImageView", view)
+    let properties = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceMemoryProperties"))?
+    let depth = allocate_image(mut arena, window, properties, window.width, window.height, 124, 32, 2)?
+    errdefer destroy_image(device, depth)
+    let views = arena.alloc_bytes(16, 8)
+    let attachments = std.ffi.MutPtr.from_raw<u64>(views)
+    attachments.write_at(0, move view)
+    let depth_view = depth.view
+    attachments.write_at(1, move depth_view)
+    let framebuffer_info = copy_to_arena(mut arena, FramebufferInfo {
+        structure_type: 37, next: 0, flags: 0, render_pass: window.pass, attachment_count: 2,
+        attachments: views, width: window.width, height: window.height, layers: 1,
+    })
+    let framebuffer = device_create(device, device_proc(device, c"vkCreateFramebuffer")?, framebuffer_info)?
+    errdefer drop_device_object(device, c"vkDestroyFramebuffer", framebuffer)
+    let finished = create_frame_semaphore(mut arena, device)?
+    FrameTarget { view: view, framebuffer: framebuffer, finished: finished, depth: depth }
+}
+
+@derive(Copy)
+priv struct FrameSlot {
+    priv fence: u64
+    priv acquire: u64
+    priv pool: u64
+    priv command: u64
+    priv query: u64
+    priv serial: u64
+    priv measured: bool
+}
+
+@repr(C)
+@derive(Copy)
+priv struct SemaphoreInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+}
+
+priv fn create_frame_semaphore(mut arena: std.arena.SlabArena, device: Device) -> u64
+    needs { Vulkan, Draw, std.Unsafe } fails { DrawError } {
+    let info = copy_to_arena(mut arena, SemaphoreInfo { structure_type: 9, next: 0, flags: 0 })
+    device_create(device, device_proc(device, c"vkCreateSemaphore")?, info)?
+}
+
+priv fn build_frame_command(mut arena: std.arena.SlabArena, window: WindowRenderer) -> FrameSlot
+    needs { Vulkan, Draw, Buffer, std.Unsafe } fails { DrawError } {
+    let device = window.device
+    let pool_info = copy_to_arena(mut arena, CommandPoolInfo {
+        structure_type: 39, next: 0, flags: 0, family: window.family,
+    })
+    let pool = device_create(device, device_proc(device, c"vkCreateCommandPool")?, pool_info)?
+    errdefer drop_device_object(device, c"vkDestroyCommandPool", pool)
+    let allocate_info = copy_to_arena(mut arena, CommandAllocateInfo {
+        structure_type: 40, next: 0, pool: pool, level: 0, count: 1,
+    })
+    let allocate = device_proc(device, c"vkAllocateCommandBuffers")?
+    let command = 0u64
+    check(Draw.allocate(allocate, device.handle, allocate_info, mut command))?
+    let fence_info = copy_to_arena(mut arena, FenceInfo { structure_type: 8, next: 0, flags: 0 })
+    let fence = device_create(device, device_proc(device, c"vkCreateFence")?, fence_info)?
+    errdefer drop_device_object(device, c"vkDestroyFence", fence)
+    let acquire = create_frame_semaphore(mut arena, device)?
+    FrameSlot { fence: fence, acquire: acquire, pool: pool, command: command, query: 0, serial: 0, measured: false }
 }

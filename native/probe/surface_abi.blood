@@ -130,17 +130,23 @@ priv fn replace_atlas(mut arena: std.arena.SlabArena, mut window: WindowRenderer
 @export("bloodymod_terrain_section_upload")
 pub fn terrain_section_upload(token: u64, x: i32, y: i32, z: i32, cells: [TerrainCell], quads: [TerrainQuad]) -> i32 {
     if x % 16 != 0 || y % 16 != 0 || z % 16 != 0 { return INVALID_SURFACE }
-    let mesh = build_section(cells, quads) catch { TerrainError.InvalidSnapshot => return INVALID_SURFACE }
     provide { std.Unsafe } {
         provide { Loader, Vulkan, Draw, Buffer } {
             let .Some(window) = std.hot.try_box_take<WindowRenderer>(token) else { return INVALID_SURFACE }
             let arena = std.arena.SlabArena.new()
             defer std.arena.SlabArena.free(move arena)
+            let mesh_start = if window.profiling { std.perf.now_ns() } else { 0 }
+            let mesh = build_section(cells, quads) catch {
+                TerrainError.InvalidSnapshot => return return_window(token, move window, INVALID_SURFACE)
+            }
+            let upload_start = if window.profiling { std.perf.now_ns() } else { 0 }
+            if window.profiling { window.profile.mesh_ns += upload_start - mesh_start }
             let origin = SectionOrigin { x: x, y: y, z: z }
             let status = match try store_section(mut arena, mut window, origin, mesh) {
                 .Ok(_) => 0,
                 .Err(_) => SURFACE_FAILURE,
             }
+            if window.profiling { window.profile.upload_ns += std.perf.now_ns() - upload_start }
             return_window(token, move window, status)
         }
     }
@@ -186,7 +192,7 @@ pub fn terrain_retain(token: u64, x: i32, y: i32, z: i32, mut retained: u32) -> 
                     if write != read { window.sections[write] = section }
                     write += 1
                 } else {
-                    destroy_section(window.device, section)
+                    retire_section(mut window, section)
                 }
             }
             while window.sections.len() > write {

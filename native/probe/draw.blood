@@ -42,6 +42,7 @@ priv extern service Draw {
     @indirect fn destroy(address: u64, device: u64, object: u64, allocator: u64)
     @indirect fn queue(address: u64, device: u64, family: u32, index: u32, mut queue: u64)
     @indirect fn allocate(address: u64, device: u64, info: u64, mut command: u64) -> i32
+    @indirect fn reset_pool(address: u64, device: u64, pool: u64, flags: u32) -> i32
     @indirect fn pipeline(address: u64, device: u64, cache: u64, count: u32, info: u64, allocator: u64, mut pipeline: u64) -> i32
     @indirect fn begin(address: u64, command: u64, info: u64) -> i32
     @indirect fn begin_pass(address: u64, command: u64, info: u64, contents: u32)

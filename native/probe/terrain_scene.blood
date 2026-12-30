@@ -17,6 +17,12 @@ priv struct ResidentSection {
 }
 
 @derive(Copy)
+priv struct RetiredSection {
+    priv section: ResidentSection
+    priv after: u64
+}
+
+@derive(Copy)
 priv struct TerrainCamera {
     priv x: f64
     priv y: f64
@@ -54,9 +60,36 @@ priv fn destroy_section(device: Device, section: ResidentSection) needs { Vulkan
 }
 
 priv fn clear_sections(mut window: WindowRenderer) needs { Vulkan, Draw } {
-    for section in window.sections { destroy_section(window.device, section) }
+    while !window.sections.is_empty() {
+        let section = window.sections.pop() catch { std.NotFound { .. } => break }
+        retire_section(mut window, section)
+    }
     window.sections.clear()
     window.camera = .None
+}
+
+priv fn retire_section(mut window: WindowRenderer, section: ResidentSection) needs { Vulkan, Draw } {
+    if window.completed >= window.submitted {
+        destroy_section(window.device, section)
+    } else {
+        window.retired.push(RetiredSection { section: section, after: window.submitted })
+    }
+}
+
+priv fn collect_retired(mut window: WindowRenderer) needs { Vulkan, Draw } {
+    let write = 0u64
+    for read in 0..window.retired.len() {
+        let item = window.retired[read]
+        if item.after <= window.completed {
+            destroy_section(window.device, item.section)
+        } else {
+            if write != read { window.retired[write] = item }
+            write += 1
+        }
+    }
+    while window.retired.len() > write {
+        let _ = window.retired.pop() catch { std.NotFound { .. } => break }
+    }
 }
 
 priv fn store_section(mut arena: std.arena.SlabArena, mut window: WindowRenderer, origin: SectionOrigin, mesh: TerrainMesh)
@@ -84,7 +117,7 @@ priv fn store_section(mut arena: std.arena.SlabArena, mut window: WindowRenderer
     } else {
         let old = window.sections[existing]
         window.sections[existing] = replacement
-        destroy_section(window.device, old)
+        retire_section(mut window, old)
     }
 }
 

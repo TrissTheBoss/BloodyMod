@@ -33,6 +33,14 @@ public final class TerrainPassBenchmark {
         return "blood".equals(MODE) && trial < TRIALS && !invalidated;
     }
 
+    static void invalidateBlood(String reason) {
+        if (bloodEnabled()) {
+            invalidated = true;
+            samples.clear();
+            LOGGER.warn("Blood terrain GPU run invalidated because {}", reason);
+        }
+    }
+
     public static void beginVanilla(RenderPass pass) {
         if (!"vanilla".equals(MODE) || trial == TRIALS || invalidated || !cameraReady()) {
             return;
