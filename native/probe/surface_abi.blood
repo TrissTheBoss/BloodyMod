@@ -48,7 +48,7 @@ pub fn surface_resize(token: u64, width: u32, height: u32) -> i32 {
 @export("bloodymod_surface_present")
 pub fn surface_present(token: u64) -> i32 {
     provide { std.Unsafe } {
-        provide { Loader, Vulkan, Wsi, Draw } {
+        provide { Loader, Vulkan, Wsi, Draw, Buffer } {
             let .Some(window) = std.hot.try_box_take<WindowRenderer>(token) else { return INVALID_SURFACE }
             let arena = std.arena.SlabArena.new()
             defer std.arena.SlabArena.free(move arena)

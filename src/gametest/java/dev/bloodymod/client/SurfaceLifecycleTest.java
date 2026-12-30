@@ -1,5 +1,6 @@
 package dev.bloodymod.client;
 
+import java.nio.file.Path;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.client.Minecraft;
@@ -39,6 +40,14 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
             world.getServer().runCommand("execute positioned 0 0 0 positioned over world_surface run tp @p ~ ~24 ~ 45 45");
             world.getConnection().waitForChunksRender();
             LOGGER.info("Fixed-seed benchmark world and camera ready");
+            String terrainDll = System.getenv("BLOODYMOD_TERRAIN_PROBE_DLL");
+            if (terrainDll != null && !terrainDll.isBlank()) {
+                var counts = context.computeOnClient(client -> TerrainSectionProbe.run(client, Path.of(terrainDll)));
+                if (counts.opaque() == 0 || counts.cutout() == 0) {
+                    throw new IllegalStateException("Both terrain passes must produce vertices: " + counts);
+                }
+                LOGGER.info("Blood built terrain meshes with {} opaque and {} cutout vertices", counts.opaque(), counts.cutout());
+            }
         }
         context.waitFor(client -> client.level == null);
         try (var reopened = save.open()) {

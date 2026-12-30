@@ -98,7 +98,7 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
     let queue = 0u64
     Draw.queue(get_queue, handle, family, 0, mut queue)
     let _ = required(queue)?
-    let (vertex, fragment) = verify_shaders(mut arena, device, shader_path)?
+    let (vertex, fragment) = verify_shaders(mut arena, device, shader_path, VERTEX)?
     WindowRenderer {
         library: library, resolver: resolver, instance: instance, surface: surface, physical: physical,
         device: device, queue: queue, family: family, vertex: vertex, fragment: fragment,
@@ -199,5 +199,5 @@ priv fn build_color_pipeline(mut arena: std.arena.SlabArena, mut window: WindowR
     })
     window.layout = device_create(window.device, device_proc(window.device, c"vkCreatePipelineLayout")?, layout_info)?
     window.pipeline = make_pipeline(mut arena, window.device, window.pass, window.layout, window.vertex,
-        .Some(ColorTarget { fragment: window.fragment, width: window.width, height: window.height }))?
+        .Some(ColorTarget { fragment: window.fragment, width: window.width, height: window.height }), false)?
 }

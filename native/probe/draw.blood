@@ -85,7 +85,7 @@ priv fn choose_queue(mut arena: std.arena.SlabArena, physical: u64, query: u64, 
 }
 
 priv fn draw_probe(mut arena: std.arena.SlabArena, resolver: u64, instance: u64, enumerate: u64, count: u32, shader_path: str)
-    needs { Loader, Vulkan, Shaderc, Draw, Wsi, std.Unsafe, std.mem.Arena, std.sys.Stdio } fails { DrawError } {
+    needs { Loader, Vulkan, Shaderc, Draw, Wsi, Buffer, std.Unsafe, std.mem.Arena, std.sys.Stdio } fails { DrawError } {
     if count > 32 { fail .FailedCall }
     let actual_count = count
     let list = arena.alloc_bytes(count.to_u64() * 8, 8)
@@ -115,13 +115,17 @@ priv fn draw_probe(mut arena: std.arena.SlabArena, resolver: u64, instance: u64,
     let _ = required(queue)?
     let shader_destroy = device_proc(device, c"vkDestroyShaderModule")?
     let file = std.ffi.CStr.from_str(shader_path) catch { std.Malformed { .. } => fail .InvalidShader }
-    let (vertex, fragment) = verify_shaders(mut arena, device, file)?
+    let (vertex, fragment) = verify_shaders(mut arena, device, file, TERRAIN_PROBE_VERTEX)?
     defer Draw.destroy(shader_destroy, handle, vertex, 0)
     defer Draw.destroy(shader_destroy, handle, fragment, 0)
-    submit_triangle(mut arena, device, family, queue, vertex)?
+    let mesh = terrain_probe_mesh()?
+    let properties = required(Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceMemoryProperties"))?
+    let buffer = upload_terrain(mut arena, device, physical, properties, mesh.opaque)?
+    defer destroy_terrain_buffer(device, buffer)
+    submit_terrain(mut arena, device, family, queue, vertex, buffer)?
 }
 
-priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64, layout: u64, shader: u64, target: Option<ColorTarget>) -> u64
+priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64, layout: u64, shader: u64, target: Option<ColorTarget>, terrain_input: bool) -> u64
     needs { Vulkan, Draw, std.Unsafe } fails { DrawError } {
     let stages = arena.alloc_bytes(2 * std.mem.size_of<ShaderStage>(), std.mem.align_of<ShaderStage>())
     let stage_list = std.ffi.MutPtr.from_raw<ShaderStage>(stages)
@@ -129,10 +133,21 @@ priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64,
         structure_type: 18, next: 0, flags: 0, stage: 1, module: shader,
         name: std.ffi.CStr.as_ptr(c"main"), specialization: 0,
     })
-    let input = copy_to_arena(mut arena, VertexInput {
-        structure_type: 19, next: 0, flags: 0, binding_count: 0, bindings: 0,
-        attribute_count: 0, attributes: 0,
-    })
+    let input = if terrain_input {
+        let binding = copy_to_arena(mut arena, VertexBinding {
+            binding: 0, stride: std.mem.size_of<TerrainVertex>().to_u32(), input_rate: 0,
+        })
+        let attribute = copy_to_arena(mut arena, VertexAttribute { location: 0, binding: 0, format: 106, offset: 0 })
+        copy_to_arena(mut arena, VertexInput {
+            structure_type: 19, next: 0, flags: 0, binding_count: 1, bindings: binding,
+            attribute_count: 1, attributes: attribute,
+        })
+    } else {
+        copy_to_arena(mut arena, VertexInput {
+            structure_type: 19, next: 0, flags: 0, binding_count: 0, bindings: 0,
+            attribute_count: 0, attributes: 0,
+        })
+    }
     let assembly = copy_to_arena(mut arena, InputAssembly {
         structure_type: 20, next: 0, flags: 0, topology: 3, primitive_restart: 0,
     })
@@ -184,8 +199,8 @@ priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64,
     required(pipeline)?
 }
 
-priv fn submit_triangle(mut arena: std.arena.SlabArena, device: Device, family: u32, queue: u64, shader: u64)
-    needs { Vulkan, Draw, std.Unsafe, std.sys.Stdio } fails { DrawError } {
+priv fn submit_terrain(mut arena: std.arena.SlabArena, device: Device, family: u32, queue: u64, shader: u64, buffer: TerrainBuffer)
+    needs { Vulkan, Draw, Buffer, std.Unsafe, std.sys.Stdio } fails { DrawError } {
     let subpass = copy_to_arena(mut arena, Subpass {
         flags: 0, bind_point: 0, input_count: 0, inputs: 0, color_count: 0, colors: 0,
         resolve: 0, depth_stencil: 0, preserve_count: 0, preserve: 0,
@@ -213,7 +228,7 @@ priv fn submit_triangle(mut arena: std.arena.SlabArena, device: Device, family: 
     let layout = device_create(device, device_proc(device, c"vkCreatePipelineLayout")?, layout_info)?
     defer Draw.destroy(destroy_layout, device.handle, layout, 0)
     let destroy_pipeline = device_proc(device, c"vkDestroyPipeline")?
-    let pipeline = make_pipeline(mut arena, device, pass, layout, shader, .None)?
+    let pipeline = make_pipeline(mut arena, device, pass, layout, shader, .None, true)?
     defer Draw.destroy(destroy_pipeline, device.handle, pipeline, 0)
 
     let pool_info = copy_to_arena(mut arena, CommandPoolInfo {
@@ -231,7 +246,7 @@ priv fn submit_triangle(mut arena: std.arena.SlabArena, device: Device, family: 
     record_triangle(mut arena, device, command, RenderPassBeginInfo {
         structure_type: 43, next: 0, pass: pass, framebuffer: framebuffer, x: 0, y: 0,
         width: 1, height: 1, clear_count: 0, clear_values: 0,
-    }, pipeline)?
+    }, pipeline, .Some(buffer))?
 
     let buffers = copy_to_arena(mut arena, move command)
     let info = copy_to_arena(mut arena, SubmitInfo {
@@ -242,11 +257,11 @@ priv fn submit_triangle(mut arena: std.arena.SlabArena, device: Device, family: 
     let idle = device_proc(device, c"vkQueueWaitIdle")?
     check(Draw.submit(submit, queue, 1, info, 0))?
     check(Draw.wait_idle(idle, queue))?
-    std.sys.Stdio.eprintln("Vulkan triangle draw submitted and queue completed (rasterizer discard)")
+    std.sys.Stdio.eprintln("Vulkan draw from Blood terrain vertex buffer completed (rasterizer discard)")
 }
 
-priv fn record_triangle(mut arena: std.arena.SlabArena, device: Device, command: u64, move render: RenderPassBeginInfo, pipeline: u64)
-    needs { Vulkan, Draw, std.Unsafe } fails { DrawError } {
+priv fn record_triangle(mut arena: std.arena.SlabArena, device: Device, command: u64, move render: RenderPassBeginInfo, pipeline: u64, terrain: Option<TerrainBuffer>)
+    needs { Vulkan, Draw, Buffer, std.Unsafe } fails { DrawError } {
     let begin_info = copy_to_arena(mut arena, CommandBeginInfo {
         structure_type: 42, next: 0, flags: 1, inheritance: 0,
     })
@@ -260,7 +275,16 @@ priv fn record_triangle(mut arena: std.arena.SlabArena, device: Device, command:
     check(Draw.begin(begin, command, begin_info))?
     Draw.begin_pass(begin_pass, command, pass_info, 0)
     Draw.bind(bind, command, 0, pipeline)
-    Draw.draw(draw, command, 3, 1, 0, 0)
+    if terrain is .Some(geometry) {
+        let bind_vertices = device_proc(device, c"vkCmdBindVertexBuffers")?
+        let buffer = geometry.buffer
+        let buffers = copy_to_arena(mut arena, move buffer)
+        let offsets = copy_to_arena(mut arena, 0u64)
+        Buffer.bind_vertices(bind_vertices, command, 0, 1, buffers, offsets)
+        Draw.draw(draw, command, geometry.vertices, 1, 0, 0)
+    } else {
+        Draw.draw(draw, command, 3, 1, 0, 0)
+    }
     Draw.end_pass(end_pass, command)
     check(Draw.end(end, command))?
 }

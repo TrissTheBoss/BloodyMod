@@ -6,6 +6,7 @@ Package {
         symbols: [
             "LoadLibraryExA", "GetProcAddress", "FreeLibrary", "@indirect",
             "bloodymod_surface_create", "bloodymod_surface_resize", "bloodymod_surface_present", "bloodymod_surface_destroy",
+            "bloodymod_terrain_probe",
         ]
         windows: Link { libs: ["kernel32"] }
     }

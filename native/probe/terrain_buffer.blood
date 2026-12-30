@@ -1,0 +1,133 @@
+namespace vulkan_probe
+
+@repr(C)
+@derive(Copy)
+priv struct BufferInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv size: u64
+    priv usage: u32
+    priv sharing: u32
+    priv family_count: u32
+    priv families: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct BufferRequirements {
+    priv size: u64
+    priv alignment: u64
+    priv memory_types: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct MemoryAllocation {
+    priv structure_type: u32
+    priv next: u64
+    priv size: u64
+    priv memory_type: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct VertexBinding {
+    priv binding: u32
+    priv stride: u32
+    priv input_rate: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct VertexAttribute {
+    priv location: u32
+    priv binding: u32
+    priv format: u32
+    priv offset: u32
+}
+
+@derive(Copy)
+priv struct TerrainBuffer {
+    priv buffer: u64
+    priv memory: u64
+    priv vertices: u32
+}
+
+priv extern service Buffer {
+    @indirect fn memory_properties(address: u64, physical: u64, output: u64)
+    @indirect fn requirements(address: u64, device: u64, buffer: u64, output: u64)
+    @indirect fn bind(address: u64, device: u64, buffer: u64, memory: u64, offset: u64) -> i32
+    @indirect fn map(address: u64, device: u64, memory: u64, offset: u64, length: u64, flags: u32, mut data: u64) -> i32
+    @indirect fn unmap(address: u64, device: u64, memory: u64)
+    @indirect fn bind_vertices(address: u64, command: u64, first: u32, count: u32, buffers: u64, offsets: u64)
+}
+
+priv fn coherent_memory_type(mut arena: std.arena.SlabArena, physical: u64, proc: u64, allowed: u32) -> u32
+    needs { Buffer, std.Unsafe } fails { DrawError } {
+    // VkPhysicalDeviceMemoryProperties on Windows x64. Each VkMemoryType is two u32s.
+    let address = arena.alloc_bytes(520, 8)
+    Buffer.memory_properties(proc, physical, address)
+    let words = std.ffi.Ptr.from_raw<u32>(address)
+    let count = words.read()
+    if count > 32 { fail .FailedCall }
+    for i in 0..count {
+        let flags = words.read_at(1 + i.to_u64() * 2)
+        if (allowed & (1u32 << i)) != 0 && (flags & 6) == 6 { return i }
+    }
+    fail .FailedCall
+}
+
+priv fn upload_terrain(mut arena: std.arena.SlabArena, device: Device, physical: u64, properties_proc: u64, vertices: [TerrainVertex]) -> TerrainBuffer
+    needs { Vulkan, Draw, Buffer, std.Unsafe } fails { DrawError } {
+    if vertices.is_empty() || vertices.len() > MAX_SECTION_QUADS * 6 { fail .FailedCall }
+    let bytes = vertices.len() * std.mem.size_of<TerrainVertex>()
+    let info = copy_to_arena(mut arena, BufferInfo {
+        structure_type: 12, next: 0, flags: 0, size: bytes, usage: 128,
+        sharing: 0, family_count: 0, families: 0,
+    })
+    let buffer = device_create(device, device_proc(device, c"vkCreateBuffer")?, info)?
+    let memory = 0u64
+    errdefer {
+        drop_device_object(device, c"vkDestroyBuffer", buffer)
+        drop_device_object(device, c"vkFreeMemory", memory)
+    }
+    let requirements = arena.alloc_bytes(std.mem.size_of<BufferRequirements>(), std.mem.align_of<BufferRequirements>())
+    Buffer.requirements(device_proc(device, c"vkGetBufferMemoryRequirements")?, device.handle, buffer, requirements)
+    let requirements = std.ffi.Ptr.from_raw<BufferRequirements>(requirements).read()
+    let memory_type = coherent_memory_type(mut arena, physical, properties_proc, requirements.memory_types)?
+    let allocation = copy_to_arena(mut arena, MemoryAllocation {
+        structure_type: 5, next: 0, size: requirements.size, memory_type: memory_type,
+    })
+    memory = device_create(device, device_proc(device, c"vkAllocateMemory")?, allocation)?
+    check(Buffer.bind(device_proc(device, c"vkBindBufferMemory")?, device.handle, buffer, memory, 0))?
+    let map = device_proc(device, c"vkMapMemory")?
+    let unmap = device_proc(device, c"vkUnmapMemory")?
+    let mapped = 0u64
+    check(Buffer.map(map, device.handle, memory, 0, bytes, 0, mut mapped))?
+    defer Buffer.unmap(unmap, device.handle, memory)
+    let target = std.ffi.MutPtr.from_raw<TerrainVertex>(required(mapped)?)
+    for i in 0..vertices.len() {
+        let vertex = vertices[i]
+        target.write_at(i, move vertex)
+    }
+    TerrainBuffer { buffer: buffer, memory: memory, vertices: vertices.len().to_u32() }
+}
+
+priv fn destroy_terrain_buffer(device: Device, geometry: TerrainBuffer) needs { Vulkan, Draw } {
+    drop_device_object(device, c"vkDestroyBuffer", geometry.buffer)
+    drop_device_object(device, c"vkFreeMemory", geometry.memory)
+}
+
+priv fn terrain_probe_mesh() -> TerrainMesh fails { DrawError } {
+    let cells = Vec.filled(HALO_CELLS, TerrainCell { first_quad: 0, quad_count: 0, light: 0xf0, occlusion: 0 })
+    cells[halo_index(1, 1, 1)] = TerrainCell { first_quad: 0, quad_count: 1, light: 0xf0, occlusion: 0 }
+    let quad = TerrainQuad {
+        a: TerrainCorner { x: -0.75, y: -0.75, z: 0.0, u: 0.0, v: 0.0 },
+        b: TerrainCorner { x: 0.75, y: -0.75, z: 0.0, u: 1.0, v: 0.0 },
+        c: TerrainCorner { x: 0.75, y: 0.75, z: 0.0, u: 1.0, v: 1.0 },
+        d: TerrainCorner { x: -0.75, y: 0.75, z: 0.0, u: 0.0, v: 1.0 },
+        tint: 0xffffffff, layer: 0, face: 6, reserved: 0,
+    }
+    build_section(cells, [quad]) catch { TerrainError.InvalidSnapshot => fail .FailedCall }
+}

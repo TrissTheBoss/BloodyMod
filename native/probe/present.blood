@@ -1,7 +1,7 @@
 namespace vulkan_probe
 
 priv fn render_present(mut arena: std.arena.SlabArena, window: WindowRenderer) -> i32
-    needs { Vulkan, Wsi, Draw, std.Unsafe } fails { DrawError } {
+    needs { Vulkan, Wsi, Draw, Buffer, std.Unsafe } fails { DrawError } {
     let device = window.device
     let images_proc = device_proc(device, c"vkGetSwapchainImagesKHR")?
     let acquire = device_proc(device, c"vkAcquireNextImageKHR")?
@@ -45,7 +45,7 @@ priv fn render_present(mut arena: std.arena.SlabArena, window: WindowRenderer) -
 }
 
 priv fn render_to_image(mut arena: std.arena.SlabArena, window: WindowRenderer, image: u64, idle: u64)
-    needs { Vulkan, Draw, std.Unsafe } fails { DrawError } {
+    needs { Vulkan, Draw, Buffer, std.Unsafe } fails { DrawError } {
     let device = window.device
     let view_info = copy_to_arena(mut arena, ImageViewInfo {
         structure_type: 15, next: 0, flags: 0, image: image, view_type: 1, format: window.format,
@@ -75,7 +75,7 @@ priv fn render_to_image(mut arena: std.arena.SlabArena, window: WindowRenderer, 
     record_triangle(mut arena, device, command, RenderPassBeginInfo {
         structure_type: 43, next: 0, pass: window.pass, framebuffer: framebuffer, x: 0, y: 0,
         width: window.width, height: window.height, clear_count: 1, clear_values: clear,
-    }, window.pipeline)?
+    }, window.pipeline, .None)?
     let buffers = copy_to_arena(mut arena, move command)
     let info = copy_to_arena(mut arena, SubmitInfo {
         structure_type: 4, next: 0, wait_count: 0, wait_semaphores: 0, wait_stages: 0,

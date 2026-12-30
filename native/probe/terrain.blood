@@ -1,0 +1,167 @@
+namespace vulkan_probe
+
+priv const SECTION_EDGE: u64 = 16
+priv const HALO_EDGE: u64 = 18
+priv const HALO_PLANE: u64 = 324
+priv const HALO_CELLS: u64 = 5832
+priv const MAX_SECTION_QUADS: u64 = 65536
+
+@repr(C)
+@derive(Copy)
+pub struct TerrainCell {
+    pub first_quad: u32
+    pub quad_count: u16
+    pub light: u8
+    pub occlusion: u8
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TerrainCorner {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub u: f32
+    pub v: f32
+}
+
+@repr(C)
+pub struct TerrainQuad {
+    pub a: TerrainCorner
+    pub b: TerrainCorner
+    pub c: TerrainCorner
+    pub d: TerrainCorner
+    pub tint: u32
+    pub layer: u8
+    pub face: u8
+    pub reserved: u16
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TerrainVertex {
+    pub position: TerrainCorner
+    pub tint: u32
+    pub light: u32
+}
+
+priv struct TerrainMesh {
+    priv opaque: Vec<TerrainVertex>
+    priv cutout: Vec<TerrainVertex>
+}
+
+@derive(Copy)
+priv enum TerrainError {
+    InvalidSnapshot
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TerrainMeshCounts {
+    pub opaque_vertices: u32
+    pub cutout_vertices: u32
+}
+
+@export("bloodymod_terrain_probe")
+pub fn terrain_probe(cells: [TerrainCell], quads: [TerrainQuad], mut counts: TerrainMeshCounts) -> i32 {
+    counts.opaque_vertices = 0
+    counts.cutout_vertices = 0
+    match try build_section(cells, quads) {
+        .Ok(mesh) => {
+            counts.opaque_vertices = mesh.opaque.len().to_u32()
+            counts.cutout_vertices = mesh.cutout.len().to_u32()
+            0
+        },
+        .Err(_) => 3,
+    }
+}
+
+priv fn halo_index(x: u64, y: u64, z: u64) -> u64 { x + z * HALO_EDGE + y * HALO_PLANE }
+
+priv fn build_section(cells: [TerrainCell], quads: [TerrainQuad]) -> TerrainMesh fails { TerrainError } {
+    if cells.len() != HALO_CELLS || quads.len() > MAX_SECTION_QUADS { fail .InvalidSnapshot }
+    let opaque: Vec<TerrainVertex> = []
+    let cutout: Vec<TerrainVertex> = []
+    let allowed = MAX_SECTION_QUADS
+    for y in 1..=SECTION_EDGE {
+        for z in 1..=SECTION_EDGE {
+            for x in 1..=SECTION_EDGE {
+                let at = halo_index(x, y, z)
+                let cell = cells[at]
+                let first = cell.first_quad.to_u64()
+                let count = cell.quad_count.to_u64()
+                if first + count > quads.len() || count > allowed { fail .InvalidSnapshot }
+                allowed -= count
+                let local_x = (x - 1).to_f32()
+                let local_y = (y - 1).to_f32()
+                let local_z = (z - 1).to_f32()
+                for quad in quads[first..first + count] {
+                    if quad.face > 6 || quad.layer > 1 || quad.reserved != 0 { fail .InvalidSnapshot }
+                    let light = cell.light
+                    if quad.face < 6 {
+                        let neighbor_index = match quad.face {
+                            0 => at - HALO_PLANE,
+                            1 => at + HALO_PLANE,
+                            2 => at - HALO_EDGE,
+                            3 => at + HALO_EDGE,
+                            4 => at - 1,
+                            _ => at + 1,
+                        }
+                        let neighbor = cells[neighbor_index]
+                        let opposing = quad.face ^ 1
+                        let mask = 1u8 << opposing
+                        if neighbor.occlusion & mask != 0 { continue }
+                        light = neighbor.light
+                    }
+                    if quad.layer == 0 {
+                        append_quad(mut opaque, quad, local_x, local_y, local_z, light)
+                    } else {
+                        append_quad(mut cutout, quad, local_x, local_y, local_z, light)
+                    }
+                }
+            }
+        }
+    }
+    TerrainMesh { opaque: move opaque, cutout: move cutout }
+}
+
+priv fn append_quad(mut vertices: Vec<TerrainVertex>, quad: TerrainQuad, x: f32, y: f32, z: f32, light: u8) {
+    let corners = [quad.a, quad.b, quad.c, quad.c, quad.d, quad.a]
+    for corner in corners {
+        vertices.push(TerrainVertex {
+            position: TerrainCorner { x: x + corner.x, y: y + corner.y, z: z + corner.z, u: corner.u, v: corner.v },
+            tint: quad.tint,
+            light: light.to_u32(),
+        })
+    }
+}
+
+test "section meshing separates cutout and uses halo occlusion and light" {
+    let empty = TerrainCell { first_quad: 0, quad_count: 0, occlusion: 0, light: 0 }
+    let cells = Vec.filled(HALO_CELLS, empty)
+    let block = halo_index(16, 1, 1)
+    let outside = halo_index(17, 1, 1)
+    cells[block] = TerrainCell { first_quad: 0, quad_count: 2, occlusion: 0, light: 0x37 }
+    cells[outside] = TerrainCell { first_quad: 0, quad_count: 0, occlusion: 16, light: 0xe7 }
+    let corner = TerrainCorner { x: 1.0, y: 0.0, z: 0.0, u: 0.25, v: 0.5 }
+    let quads = [
+        TerrainQuad { a: corner, b: corner, c: corner, d: corner, tint: 1, layer: 0, face: 5, reserved: 0 },
+        TerrainQuad { a: corner, b: corner, c: corner, d: corner, tint: 2, layer: 1, face: 6, reserved: 0 },
+    ]
+    let .Ok(hidden) = try build_section(cells, quads) else { assert false; return }
+    assert hidden.opaque.len() == 0
+    assert hidden.cutout.len() == 6
+    assert hidden.cutout[0].position.x == 16.0
+    assert hidden.cutout[0].light == 0x37
+    cells[outside] = TerrainCell { first_quad: 0, quad_count: 0, occlusion: 0, light: 0xe7 }
+    let .Ok(visible) = try build_section(cells, quads) else { assert false; return }
+    assert visible.opaque.len() == 6
+    assert visible.opaque[0].light == 0xe7
+    assert visible.opaque[0].position.u == 0.25
+}
+
+test "section meshing rejects ranges outside the source snapshot" {
+    let cells = Vec.filled(HALO_CELLS, TerrainCell { first_quad: 0, quad_count: 0, occlusion: 0, light: 0 })
+    cells[halo_index(1, 1, 1)] = TerrainCell { first_quad: 1, quad_count: 1, occlusion: 0, light: 0 }
+    assert (try build_section(cells, [])).is_err()
+}

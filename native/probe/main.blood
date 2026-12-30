@@ -30,7 +30,7 @@ priv extern service Vulkan {
 
 pub fn main() -> u8 {
     provide { std.Unsafe } {
-        provide { Loader, Vulkan, Shaderc, Draw, Wsi, std.sys.Host, std.mem.Arena } {
+        provide { Loader, Vulkan, Shaderc, Draw, Wsi, Buffer, std.sys.Host, std.mem.Arena } {
             let module = Loader.open(c"vulkan-1.dll", 0, 0x800)
             if module == 0 { return 1 }
             defer { let _ = Loader.close(module) }

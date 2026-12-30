@@ -16,3 +16,11 @@ _Static_assert(sizeof(VkSwapchainCreateInfoKHR) == 104, "VkSwapchainCreateInfoKH
 _Static_assert(offsetof(VkSwapchainCreateInfoKHR, oldSwapchain) == 96, "old swapchain");
 _Static_assert(sizeof(VkPresentInfoKHR) == 64, "VkPresentInfoKHR size");
 _Static_assert(offsetof(VkPresentInfoKHR, pImageIndices) == 48, "present image indices");
+_Static_assert(sizeof(VkBufferCreateInfo) == 56, "VkBufferCreateInfo size");
+_Static_assert(sizeof(VkMemoryRequirements) == 24, "VkMemoryRequirements size");
+_Static_assert(sizeof(VkMemoryAllocateInfo) == 32, "VkMemoryAllocateInfo size");
+_Static_assert(sizeof(VkPhysicalDeviceMemoryProperties) == 520, "VkPhysicalDeviceMemoryProperties size");
+_Static_assert(offsetof(VkPhysicalDeviceMemoryProperties, memoryTypes) == 4, "memory types");
+_Static_assert(sizeof(VkMemoryType) == 8, "VkMemoryType size");
+_Static_assert(sizeof(VkVertexInputBindingDescription) == 12, "vertex binding size");
+_Static_assert(sizeof(VkVertexInputAttributeDescription) == 16, "vertex attribute size");

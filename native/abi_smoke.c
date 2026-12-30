@@ -8,6 +8,14 @@ _Static_assert(offsetof(bloodymod_Frame, version) == 4, "version offset");
 _Static_assert(offsetof(bloodymod_Frame, sequence) == 8, "sequence offset");
 _Static_assert(offsetof(bloodymod_Frame, width) == 16, "width offset");
 _Static_assert(offsetof(bloodymod_Frame, height) == 20, "height offset");
+_Static_assert(offsetof(vulkan_probe_TerrainCell, quad_count) == 4, "terrain quad count offset");
+_Static_assert(offsetof(vulkan_probe_TerrainCell, light) == 6, "terrain light offset");
+_Static_assert(offsetof(vulkan_probe_TerrainCell, occlusion) == 7, "terrain occlusion offset");
+_Static_assert(offsetof(vulkan_probe_TerrainQuad, d) == 60, "terrain fourth corner offset");
+_Static_assert(offsetof(vulkan_probe_TerrainQuad, tint) == 80, "terrain tint offset");
+_Static_assert(offsetof(vulkan_probe_TerrainQuad, layer) == 84, "terrain layer offset");
+_Static_assert(offsetof(vulkan_probe_TerrainQuad, face) == 85, "terrain face offset");
+_Static_assert(offsetof(vulkan_probe_TerrainQuad, reserved) == 86, "terrain reserved offset");
 
 static void check(int32_t value, int32_t expected) {
     const int32_t trap = blood_last_trap_code();
@@ -48,6 +56,17 @@ int main(void) {
     check_surface(bloodymod_surface_resize(0, 0, 480), 1);
     check_surface(bloodymod_surface_present(0), 3);
     check_surface(bloodymod_surface_destroy(0), 3);
+
+    static vulkan_probe_TerrainCell cells[5832];
+    vulkan_probe_TerrainQuad quad = {0};
+    vulkan_probe_TerrainMeshCounts counts = {0};
+    cells[343].quad_count = 1;
+    quad.layer = 1;
+    quad.face = 6;
+    check_surface(bloodymod_terrain_probe(cells, 5832, &quad, 1, &counts), 0);
+    assert(counts.opaque_vertices == 0 && counts.cutout_vertices == 6);
+    check_surface(bloodymod_terrain_probe(cells, 5831, &quad, 1, &counts), 3);
+    assert(counts.opaque_vertices == 0 && counts.cutout_vertices == 0);
     bloody_surface_thread_leave();
     return 0;
 }
