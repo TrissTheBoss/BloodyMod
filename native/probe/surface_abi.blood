@@ -188,7 +188,9 @@ pub fn terrain_retain(token: u64, x: i32, y: i32, z: i32, mut retained: u32) -> 
                 let dx = section.origin.x.to_i64() - x.to_i64()
                 let dy = section.origin.y.to_i64() - y.to_i64()
                 let dz = section.origin.z.to_i64() - z.to_i64()
-                if dx >= -32 && dx <= 32 && dy >= -48 && dy <= 16 && dz >= -32 && dz <= 32 {
+                if dx >= -TERRAIN_RADIUS * 16 && dx <= TERRAIN_RADIUS * 16
+                    && dy >= -TERRAIN_BELOW * 16 && dy <= TERRAIN_ABOVE * 16
+                    && dz >= -TERRAIN_RADIUS * 16 && dz <= TERRAIN_RADIUS * 16 {
                     if write != read { window.sections[write] = section }
                     write += 1
                 } else {
@@ -202,4 +204,25 @@ pub fn terrain_retain(token: u64, x: i32, y: i32, z: i32, mut retained: u32) -> 
             return_window(token, move window, 0)
         }
     }
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TerrainLimits {
+    pub capacity: u32
+    pub radius: u32
+    pub below: u32
+    pub above: u32
+}
+
+@export("bloodymod_terrain_limits")
+pub fn terrain_limits(token: u64, mut output: TerrainLimits) -> i32 {
+    output = TerrainLimits { capacity: 0, radius: 0, below: 0, above: 0 }
+    std.hot.try_with_box_mut<WindowRenderer, i32>(token) { _window =>
+        output = TerrainLimits {
+            capacity: MAX_RESIDENT_SECTIONS.to_u32(), radius: TERRAIN_RADIUS.to_u32(),
+            below: TERRAIN_BELOW.to_u32(), above: TERRAIN_ABOVE.to_u32(),
+        }
+        0
+    } ?? INVALID_SURFACE
 }

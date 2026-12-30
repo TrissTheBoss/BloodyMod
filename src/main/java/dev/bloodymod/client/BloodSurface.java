@@ -1,7 +1,9 @@
 package dev.bloodymod.client;
 
 import com.mojang.blaze3d.platform.Window;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
+import com.mojang.renderpearl.api.commands.GpuFence;
 import com.mojang.renderpearl.api.device.GpuSurface;
 import com.mojang.renderpearl.api.device.SurfaceException;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
@@ -32,6 +34,8 @@ public final class BloodSurface implements GpuSurface {
     private static final Logger LOGGER = LoggerFactory.getLogger("BloodyMod");
     private static final int SUCCESS = 0;
     private static final int RECONFIGURE = 1;
+    private static final boolean DRAIN_HOST_FOR_TIMING = Boolean.getBoolean("bloodymod.terrainPassFixture")
+        && "1".equals(System.getenv("BLOODYMOD_BENCHMARK_DRAIN_HOST"));
     private final Runnable stopClient;
     private final MethodHandle threadEnter;
     private final MethodHandle threadLeave;
@@ -45,6 +49,7 @@ public final class BloodSurface implements GpuSurface {
     private final MethodHandle uploadCamera;
     private final MethodHandle clearTerrain;
     private final MethodHandle retainTerrain;
+    private final MethodHandle terrainLimits;
     private final MethodHandle terrainTiming;
     private final MethodHandle profileCall;
     private BloodFrameProfile profile;
@@ -81,6 +86,8 @@ public final class BloodSurface implements GpuSurface {
         clearTerrain = bind(exports, "bloodymod_terrain_clear", FunctionDescriptor.of(JAVA_INT, JAVA_LONG));
         retainTerrain = bind(exports, "bloodymod_terrain_retain",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        terrainLimits = "1".equals(System.getenv("BLOODYMOD_TERRAIN")) ? bind(exports, "bloodymod_terrain_limits",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS)) : null;
         terrainTiming = TerrainPassBenchmark.bloodEnabled() ? bind(exports, "bloodymod_terrain_timing",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS)) : null;
         profileCall = System.getenv("BLOODYMOD_FRAME_PROFILE") == null ? null : bind(exports,
@@ -105,8 +112,8 @@ public final class BloodSurface implements GpuSurface {
                 surface.profile = new BloodFrameProfile(Path.of(System.getenv("BLOODYMOD_FRAME_PROFILE")));
                 surface.readFrameProfile();
             }
-            if ("1".equals(System.getenv("BLOODYMOD_TERRAIN"))) {
-                surface.terrain = new BloodTerrain();
+            if (surface.terrainLimits != null) {
+                surface.terrain = surface.openTerrain();
             }
             LOGGER.info("Blood owns Minecraft window presentation");
             return surface;
@@ -116,6 +123,18 @@ public final class BloodSurface implements GpuSurface {
             }
             LOGGER.warn("Blood surface startup failed. Using Minecraft presentation.", failure);
             return null;
+        }
+    }
+
+    private BloodTerrain openTerrain() throws Throwable {
+        try (var scratch = Arena.ofConfined()) {
+            var output = scratch.allocate(4L * Integer.BYTES, Integer.BYTES);
+            int status = checked((int) terrainLimits.invokeExact(token, output), "terrain limits");
+            if (status != SUCCESS) {
+                throw new IllegalStateException("Blood terrain limits returned " + status);
+            }
+            return new BloodTerrain(output.getAtIndex(JAVA_INT, 0), output.getAtIndex(JAVA_INT, 1),
+                output.getAtIndex(JAVA_INT, 2), output.getAtIndex(JAVA_INT, 3));
         }
     }
 
@@ -304,6 +323,14 @@ public final class BloodSurface implements GpuSurface {
             if (terrainTiming != null && TerrainPassBenchmark.bloodEnabled()
                 && TerrainPassBenchmark.cameraReady() && stableTerrainForTiming(revision)) {
                 timingRevision = revision;
+                if (DRAIN_HOST_FOR_TIMING) {
+                    // This control runs after Minecraft submits its off-screen frame.
+                    var encoder = RenderSystem.getDevice().createCommandEncoder();
+                    try (var fence = encoder.createFence()) {
+                        encoder.submit();
+                        fence.awaitCompletion(GpuFence.NO_TIMEOUT);
+                    }
+                }
                 try (var scratch = Arena.ofConfined()) {
                     var elapsed = scratch.allocate(JAVA_LONG);
                     int timingStatus = checked((int) terrainTiming.invokeExact(token, elapsed), "terrain timing");

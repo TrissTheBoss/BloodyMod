@@ -1,6 +1,9 @@
 namespace vulkan_probe
 
 priv const MAX_RESIDENT_SECTIONS: u64 = 128
+priv const TERRAIN_RADIUS: i64 = 2
+priv const TERRAIN_BELOW: i64 = 3
+priv const TERRAIN_ABOVE: i64 = 1
 
 @derive(Copy)
 priv struct SectionOrigin {

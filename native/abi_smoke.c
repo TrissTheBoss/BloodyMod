@@ -79,6 +79,10 @@ int main(void) {
     uint32_t retained = UINT32_MAX;
     check_surface(bloodymod_terrain_retain(0, 0, 0, 0, &retained), 3);
     assert(retained == 0);
+    vulkan_probe_TerrainLimits limits = {0};
+    limits.capacity = UINT32_MAX;
+    check_surface(bloodymod_terrain_limits(0, &limits), 3);
+    assert(limits.capacity == 0 && limits.radius == 0 && limits.below == 0 && limits.above == 0);
     vulkan_probe_FrameProfile profile = {0};
     profile.slot_wait_ns = UINT64_MAX;
     check_surface(bloodymod_frame_profile(0, &profile), 3);

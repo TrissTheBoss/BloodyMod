@@ -16,7 +16,6 @@ import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 
 final class BloodTerrain implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger("BloodyMod");
-    private static final int RADIUS = 2;
     private static final int SECTIONS_PER_FRAME = 2;
 
     private record Section(int x, int y, int z) {
@@ -25,10 +24,13 @@ final class BloodTerrain implements AutoCloseable {
         }
     }
 
-    private final Arena arena = Arena.ofConfined();
-    private final MemorySegment cells = arena.allocate((long) TerrainSectionSnapshot.CELL_COUNT * TerrainSectionSnapshot.CELL_SIZE, 4);
-    private final MemorySegment quads = arena.allocate((long) TerrainSectionSnapshot.MAX_QUADS * TerrainSectionSnapshot.QUAD_SIZE, 4);
-    private final MemorySegment matrices = arena.allocate(32L * Float.BYTES, 4);
+    private final int radius;
+    private final int below;
+    private final int above;
+    private final Arena arena;
+    private final MemorySegment cells;
+    private final MemorySegment quads;
+    private final MemorySegment matrices;
     private final float[] matrixData = new float[32];
     private final LinkedHashSet<Section> dirty = new LinkedHashSet<>();
     private final ArrayList<Section> postponed = new ArrayList<>(SECTIONS_PER_FRAME);
@@ -38,6 +40,28 @@ final class BloodTerrain implements AutoCloseable {
     private boolean ready;
     private long revision;
     private int lastRetained;
+
+    BloodTerrain(int capacity, int radius, int below, int above) {
+        long width = 2L * radius + 1;
+        long height = (long) below + above + 1;
+        if (capacity <= 0 || radius < 0 || below < 0 || above < 0
+            || width > capacity || height > capacity || width * width > capacity / height) {
+            throw new IllegalStateException("Blood terrain region exceeds native capacity");
+        }
+        LOGGER.info("Blood terrain region uses up to {} of {} native section slots", width * width * height, capacity);
+        this.radius = radius;
+        this.below = below;
+        this.above = above;
+        arena = Arena.ofConfined();
+        try {
+            cells = arena.allocate((long) TerrainSectionSnapshot.CELL_COUNT * TerrainSectionSnapshot.CELL_SIZE, 4);
+            quads = arena.allocate((long) TerrainSectionSnapshot.MAX_QUADS * TerrainSectionSnapshot.QUAD_SIZE, 4);
+            matrices = arena.allocate(32L * Float.BYTES, 4);
+        } catch (RuntimeException | Error failure) {
+            arena.close();
+            throw failure;
+        }
+    }
 
     void update(Minecraft client, BloodSurface surface) {
         var camera = client.gameRenderer.gameRenderState().levelRenderState.cameraRenderState;
@@ -136,9 +160,9 @@ final class BloodTerrain implements AutoCloseable {
 
     private void enqueue(ClientLevel world, Section current, Section previous) {
         var sections = new ArrayList<Section>();
-        for (int y = current.y - 3; y <= current.y + 1; y++) {
-            for (int z = current.z - RADIUS; z <= current.z + RADIUS; z++) {
-                for (int x = current.x - RADIUS; x <= current.x + RADIUS; x++) {
+        for (int y = current.y - below; y <= current.y + above; y++) {
+            for (int z = current.z - radius; z <= current.z + radius; z++) {
+                for (int x = current.x - radius; x <= current.x + radius; x++) {
                     var section = new Section(x, y, z);
                     if (inRegion(world, section, current) && (previous == null || !inRegion(world, section, previous))) {
                         sections.add(section);
@@ -150,9 +174,9 @@ final class BloodTerrain implements AutoCloseable {
         dirty.addAll(sections);
     }
 
-    private static boolean inRegion(ClientLevel world, Section section, Section center) {
-        return Math.abs(section.x - center.x) <= RADIUS && Math.abs(section.z - center.z) <= RADIUS
-            && section.y >= center.y - 3 && section.y <= center.y + 1
+    private boolean inRegion(ClientLevel world, Section section, Section center) {
+        return Math.abs(section.x - center.x) <= radius && Math.abs(section.z - center.z) <= radius
+            && section.y >= center.y - below && section.y <= center.y + above
             && !world.isOutsideBuildHeight(section.y * 16);
     }
 
