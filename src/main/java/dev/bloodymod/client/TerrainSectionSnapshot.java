@@ -30,6 +30,13 @@ final class TerrainSectionSnapshot {
     static int extract(Minecraft client, int sectionX, int sectionY, int sectionZ,
                                MemorySegment cells, MemorySegment quads) {
         var level = client.level;
+        for (int z = Math.floorDiv(sectionZ - 1, 16); z <= Math.floorDiv(sectionZ + 16, 16); z++) {
+            for (int x = Math.floorDiv(sectionX - 1, 16); x <= Math.floorDiv(sectionX + 16, 16); x++) {
+                if (!level.hasChunk(x, z)) {
+                    return -1;
+                }
+            }
+        }
         var models = client.getModelManager().getBlockStateModelSet();
         var position = new BlockPos.MutableBlockPos();
         var random = RandomSource.create();
@@ -39,9 +46,6 @@ final class TerrainSectionSnapshot {
             for (int z = -1; z <= 16; z++) {
                 for (int x = -1; x <= 16; x++) {
                     position.set(sectionX + x, sectionY + y, sectionZ + z);
-                    if (!level.hasChunk(Math.floorDiv(position.getX(), 16), Math.floorDiv(position.getZ(), 16))) {
-                        throw new IllegalStateException("Terrain snapshot crosses an unloaded chunk at " + position);
-                    }
                     var state = level.getBlockState(position);
                     int light = level.getBrightness(LightLayer.BLOCK, position)
                         | level.getBrightness(LightLayer.SKY, position) << 4;

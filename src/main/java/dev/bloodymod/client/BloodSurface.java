@@ -44,6 +44,7 @@ public final class BloodSurface implements GpuSurface {
     private final MethodHandle uploadSection;
     private final MethodHandle uploadCamera;
     private final MethodHandle clearTerrain;
+    private final MethodHandle retainTerrain;
     private final MethodHandle terrainTiming;
     private BloodTerrain terrain;
     private long token;
@@ -73,6 +74,8 @@ public final class BloodSurface implements GpuSurface {
         uploadCamera = bind(exports, "bloodymod_terrain_camera",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, ADDRESS, JAVA_LONG));
         clearTerrain = bind(exports, "bloodymod_terrain_clear", FunctionDescriptor.of(JAVA_INT, JAVA_LONG));
+        retainTerrain = bind(exports, "bloodymod_terrain_retain",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         terrainTiming = TerrainPassBenchmark.bloodEnabled() ? bind(exports, "bloodymod_terrain_timing",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS)) : null;
     }
@@ -164,6 +167,10 @@ public final class BloodSurface implements GpuSurface {
         return terrain == null || failed ? 0 : terrain.readyRevision();
     }
 
+    int lastRetainedTerrainSections() {
+        return terrain == null ? 0 : terrain.lastRetained();
+    }
+
     public void markTerrainDirty(int x, int y, int z) {
         if (terrain != null && !failed) {
             terrain.markDirty(x, y, z);
@@ -190,6 +197,19 @@ public final class BloodSurface implements GpuSurface {
             }
         } catch (Throwable failure) {
             throw new IllegalStateException("Blood could not update the terrain camera", failure);
+        }
+    }
+
+    int retainTerrain(int x, int y, int z) {
+        try (var scratch = Arena.ofConfined()) {
+            var retained = scratch.allocate(JAVA_INT);
+            int status = checked((int) retainTerrain.invokeExact(token, x, y, z, retained), "retain terrain");
+            if (status != SUCCESS) {
+                throw new IllegalStateException("Blood terrain retain returned " + status);
+            }
+            return retained.get(JAVA_INT, 0);
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Blood could not retain terrain sections", failure);
         }
     }
 

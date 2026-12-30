@@ -31,11 +31,13 @@ final class BloodTerrain implements AutoCloseable {
     private final MemorySegment matrices = arena.allocate(32L * Float.BYTES, 4);
     private final float[] matrixData = new float[32];
     private final LinkedHashSet<Section> dirty = new LinkedHashSet<>();
+    private final ArrayList<Section> postponed = new ArrayList<>(SECTIONS_PER_FRAME);
     private ClientLevel level;
     private BlockStateModelSet models;
     private Section center;
     private boolean ready;
     private long revision;
+    private int lastRetained;
 
     void update(Minecraft client, BloodSurface surface) {
         var camera = client.gameRenderer.gameRenderState().levelRenderState.cameraRenderState;
@@ -55,31 +57,42 @@ final class BloodTerrain implements AutoCloseable {
         var position = camera.pos;
         var next = new Section((int) Math.floor(position.x / 16),
             (int) Math.floor(position.y / 16), (int) Math.floor(position.z / 16));
-        if (level != client.level || !next.equals(center)) {
+        if (level != client.level) {
             clear(surface);
             level = client.level;
+        }
+        if (!next.equals(center)) {
+            var previous = center;
             center = next;
-            enqueue(level, next);
+            if (previous != null) {
+                lastRetained = surface.retainTerrain(next.x * 16, next.y * 16, next.z * 16);
+                dirty.removeIf(section -> !inRegion(level, section, next));
+            }
+            enqueue(level, next, previous);
+            ready = false;
         }
         uploadCamera(surface, camera);
+        if (ready && dirty.isEmpty()) {
+            return;
+        }
         int attempted = 0;
-        var postponed = new ArrayList<Section>();
         var pending = dirty.iterator();
         while (pending.hasNext() && attempted < SECTIONS_PER_FRAME) {
             Section section = pending.next();
             pending.remove();
             attempted++;
-            if (!neighborsLoaded(level, section)) {
-                postponed.add(section);
-                continue;
-            }
             int x = section.x * 16;
             int y = section.y * 16;
             int z = section.z * 16;
             long count = TerrainSectionSnapshot.extract(client, x, y, z, cells, quads);
+            if (count < 0) {
+                postponed.add(section);
+                continue;
+            }
             surface.uploadTerrainSection(x, y, z, cells, quads, count);
         }
         dirty.addAll(postponed);
+        postponed.clear();
         if (dirty.isEmpty() && !ready) {
             ready = true;
             revision++;
@@ -97,7 +110,7 @@ final class BloodTerrain implements AutoCloseable {
                 for (int dx = -1; dx <= 1; dx++) {
                     if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) <= 1) {
                         var section = new Section(x + dx, y + dy, z + dz);
-                        if (inRegion(level, section)) {
+                        if (inRegion(level, section, center)) {
                             if (dirty.add(section)) {
                                 ready = false;
                             }
@@ -112,13 +125,17 @@ final class BloodTerrain implements AutoCloseable {
         return ready ? revision : 0;
     }
 
-    private void enqueue(ClientLevel world, Section current) {
+    int lastRetained() {
+        return lastRetained;
+    }
+
+    private void enqueue(ClientLevel world, Section current, Section previous) {
         var sections = new ArrayList<Section>();
         for (int y = current.y - 3; y <= current.y + 1; y++) {
             for (int z = current.z - RADIUS; z <= current.z + RADIUS; z++) {
                 for (int x = current.x - RADIUS; x <= current.x + RADIUS; x++) {
                     var section = new Section(x, y, z);
-                    if (inRegion(world, section)) {
+                    if (inRegion(world, section, current) && (previous == null || !inRegion(world, section, previous))) {
                         sections.add(section);
                     }
                 }
@@ -128,21 +145,10 @@ final class BloodTerrain implements AutoCloseable {
         dirty.addAll(sections);
     }
 
-    private boolean inRegion(ClientLevel world, Section section) {
+    private static boolean inRegion(ClientLevel world, Section section, Section center) {
         return Math.abs(section.x - center.x) <= RADIUS && Math.abs(section.z - center.z) <= RADIUS
             && section.y >= center.y - 3 && section.y <= center.y + 1
             && !world.isOutsideBuildHeight(section.y * 16);
-    }
-
-    private static boolean neighborsLoaded(ClientLevel world, Section section) {
-        for (int z = section.z - 1; z <= section.z + 1; z++) {
-            for (int x = section.x - 1; x <= section.x + 1; x++) {
-                if (!world.hasChunk(x, z)) {
-                    return false;
-                }
-            }
-        }
-        return true;
     }
 
     private void uploadCamera(BloodSurface surface, CameraRenderState camera) {
@@ -158,6 +164,7 @@ final class BloodTerrain implements AutoCloseable {
         }
         center = null;
         ready = false;
+        lastRetained = 0;
         dirty.clear();
     }
 

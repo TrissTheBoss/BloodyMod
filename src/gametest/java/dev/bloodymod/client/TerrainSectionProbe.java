@@ -50,6 +50,9 @@ final class TerrainSectionProbe {
                 for (int z = 0; z <= 16; z += 16) {
                     for (int x = -16; x <= 0; x += 16) {
                         long count = TerrainSectionSnapshot.extract(client, x, y, z, cells, quads);
+                        if (count < 0) {
+                            throw new IllegalStateException("Benchmark snapshot halo is unavailable");
+                        }
                         int status = (int) mesh.invokeExact(cells, (long) cellsCount, quads, count, output);
                         int trapCode = (int) trap.invokeExact();
                         if (status != 0 || trapCode != 0) {

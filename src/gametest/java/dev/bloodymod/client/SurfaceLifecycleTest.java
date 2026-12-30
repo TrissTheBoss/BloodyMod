@@ -82,6 +82,16 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
                 world.getServer().runCommand("setblock -8 75 8 minecraft:gold_block");
                 context.waitFor(client -> terrainRevision(client) > initial);
                 LOGGER.info("Blood refreshed terrain after a block update");
+                long beforeMove = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
+                world.getServer().runCommand("tp @p 16.5 87 0.5 45 45");
+                context.waitFor(client -> client.player != null && client.player.getX() > 16
+                    && terrainRevision(client) > beforeMove);
+                int retained = context.computeOnClient(client ->
+                    ((BloodSurface) ((MinecraftSurfaceAccess) client).bloodymod$windowSurface()).lastRetainedTerrainSections());
+                if (retained != 100) {
+                    throw new IllegalStateException("Expected 100 resident sections after a one-section move, got " + retained);
+                }
+                LOGGER.info("Blood retained {} resident sections after a one-section move", retained);
                 long beforeSwitch = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
                 world.getServer().runCommand("execute in minecraft:the_nether run tp @p 0 96 0");
                 context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.NETHER)

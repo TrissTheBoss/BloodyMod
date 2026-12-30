@@ -168,3 +168,32 @@ pub fn terrain_clear(token: u64) -> i32 {
         }
     }
 }
+
+@export("bloodymod_terrain_retain")
+pub fn terrain_retain(token: u64, x: i32, y: i32, z: i32, mut retained: u32) -> i32 {
+    retained = 0
+    if x % 16 != 0 || y % 16 != 0 || z % 16 != 0 { return INVALID_SURFACE }
+    provide { std.Unsafe } {
+        provide { Loader, Vulkan, Draw } {
+            let .Some(window) = std.hot.try_box_take<WindowRenderer>(token) else { return INVALID_SURFACE }
+            let write = 0u64
+            for read in 0..window.sections.len() {
+                let section = window.sections[read]
+                let dx = section.origin.x.to_i64() - x.to_i64()
+                let dy = section.origin.y.to_i64() - y.to_i64()
+                let dz = section.origin.z.to_i64() - z.to_i64()
+                if dx >= -32 && dx <= 32 && dy >= -48 && dy <= 16 && dz >= -32 && dz <= 32 {
+                    if write != read { window.sections[write] = section }
+                    write += 1
+                } else {
+                    destroy_section(window.device, section)
+                }
+            }
+            while window.sections.len() > write {
+                let _ = window.sections.pop() catch { std.NotFound { .. } => break }
+            }
+            retained = write.to_u32()
+            return_window(token, move window, 0)
+        }
+    }
+}
