@@ -40,5 +40,10 @@ loom {
             runDir 'build/run/benchmark'
             programArgs '--username', 'BloodyModBench', '--quickPlaySingleplayer', 'BloodyMod Terrain Benchmark'
         }
+        terrainPassBenchmark {
+            inherit client
+            runDir 'build/run/terrainPassBenchmark'
+            programArgs '--username', 'BloodyModBench', '--quickPlaySingleplayer', 'BloodyMod Terrain Pass Benchmark'
+        }
     }
 }

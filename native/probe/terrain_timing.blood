@@ -1,0 +1,47 @@
+namespace vulkan_probe
+
+priv extern service Timestamp {
+    @indirect fn properties(address: u64, physical: u64, output: u64)
+    @indirect fn reset(address: u64, command: u64, pool: u64, first: u32, count: u32)
+    @indirect fn write(address: u64, command: u64, stage: u32, pool: u64, index: u32)
+    @indirect fn results(address: u64, device: u64, pool: u64, first: u32, count: u32,
+        size: u64, output: u64, stride: u64, flags: u32) -> i32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct TimestampPoolInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv query_type: u32
+    priv count: u32
+    priv statistics: u32
+}
+
+priv fn timestamp_pool(mut arena: std.arena.SlabArena, window: WindowRenderer) -> u64
+    needs { Vulkan, Draw, std.Unsafe } fails { DrawError } {
+    if !window.measure_terrain || window.timestamp_bits == 0 { return 0 }
+    let info = copy_to_arena(mut arena, TimestampPoolInfo {
+        structure_type: 11, next: 0, flags: 0, query_type: 2, count: 2, statistics: 0,
+    })
+    device_create(window.device, device_proc(window.device, c"vkCreateQueryPool")?, info)?
+}
+
+priv fn elapsed_terrain(mut arena: std.arena.SlabArena, window: WindowRenderer, pool: u64) -> u64
+    needs { Vulkan, Timestamp, std.Unsafe } fails { DrawError } {
+    // Verified against Vulkan-Headers in layout_smoke.c for the Win64 ABI.
+    let properties = arena.alloc_bytes(824, 8)
+    let read = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceProperties"))?
+    Timestamp.properties(read, window.physical, properties)
+    let period = std.ffi.Ptr.from_raw<f32>(properties + 720).read()
+    let result = arena.alloc_bytes(16, 8)
+    let get = device_proc(window.device, c"vkGetQueryPoolResults")?
+    check(Timestamp.results(get, window.device.handle, pool, 0, 2, 16, result, 8, 1))?
+    let values = std.ffi.Ptr.from_raw<u64>(result)
+    let start = values.read_at(0)
+    let end = values.read_at(1)
+    let max = std.u64.MAX >> (64 - window.timestamp_bits)
+    let ticks = if end >= start { end - start } else { (max - start) + end + 1 }
+    (ticks.to_f64() * period.to_f64()).to_u64()
+}

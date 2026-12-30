@@ -67,6 +67,18 @@ int main(void) {
     assert(counts.opaque_vertices == 0 && counts.cutout_vertices == 6);
     check_surface(bloodymod_terrain_probe(cells, 5831, &quad, 1, &counts), 3);
     assert(counts.opaque_vertices == 0 && counts.cutout_vertices == 0);
+    const uint8_t pixel[4] = {255, 255, 255, 255};
+    const float matrices[32] = {0};
+    check_surface(bloodymod_terrain_atlas_upload(0, 1, 1, pixel, 3), 3);
+    check_surface(bloodymod_terrain_atlas_upload(0, 1, 1, pixel, 4), 3);
+    check_surface(bloodymod_terrain_section_upload(0, 1, 0, 0, cells, 5832, &quad, 1), 3);
+    check_surface(bloodymod_terrain_section_upload(0, 0, 0, 0, cells, 5832, &quad, 1), 3);
+    check_surface(bloodymod_terrain_camera(0, 0, 0, 0, matrices, 31), 3);
+    check_surface(bloodymod_terrain_camera(0, 0, 0, 0, matrices, 32), 3);
+    check_surface(bloodymod_terrain_clear(0), 3);
+    uint64_t elapsed_ns = UINT64_MAX;
+    check_surface(bloodymod_terrain_timing(0, &elapsed_ns), 3);
+    assert(elapsed_ns == 0);
     bloody_surface_thread_leave();
     return 0;
 }

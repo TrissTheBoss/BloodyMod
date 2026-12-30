@@ -63,7 +63,7 @@ priv fn device_create(device: Device, address: u64, info: u64) -> u64 needs { Dr
     required(handle)?
 }
 
-priv fn choose_queue(mut arena: std.arena.SlabArena, physical: u64, query: u64, surface: Option<(u64, u64)>) -> u32
+priv fn choose_queue(mut arena: std.arena.SlabArena, physical: u64, query: u64, surface: Option<(u64, u64)>) -> (u32, u32)
     needs { Draw, Wsi, std.Unsafe } fails { DrawError } {
     let count = 0u32
     Draw.queue_families(query, physical, mut count, 0)
@@ -79,7 +79,7 @@ priv fn choose_queue(mut arena: std.arena.SlabArena, physical: u64, query: u64, 
             check(Wsi.surface_support(query_surface, physical, i.to_u32(), handle, mut supported))?
             if supported == 0 { continue }
         }
-        return i.to_u32()
+        return (i.to_u32(), family.timestamp_bits)
     }
     fail .NoGraphicsQueue
 }
@@ -93,7 +93,7 @@ priv fn draw_probe(mut arena: std.arena.SlabArena, resolver: u64, instance: u64,
     if actual_count == 0 { fail .FailedCall }
     let physical = std.ffi.Ptr.from_raw<u64>(list).read()
     let queue_families = required(Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceQueueFamilyProperties"))?
-    let family = choose_queue(mut arena, physical, queue_families, .None)?
+    let (family, _) = choose_queue(mut arena, physical, queue_families, .None)?
     let priority = copy_to_arena(mut arena, 1.0f32)
     let queue_info = copy_to_arena(mut arena, DeviceQueueInfo {
         structure_type: 2, next: 0, flags: 0, family: family, count: 1, priorities: priority,
@@ -115,7 +115,7 @@ priv fn draw_probe(mut arena: std.arena.SlabArena, resolver: u64, instance: u64,
     let _ = required(queue)?
     let shader_destroy = device_proc(device, c"vkDestroyShaderModule")?
     let file = std.ffi.CStr.from_str(shader_path) catch { std.Malformed { .. } => fail .InvalidShader }
-    let (vertex, fragment) = verify_shaders(mut arena, device, file, TERRAIN_PROBE_VERTEX)?
+    let (vertex, fragment) = verify_shaders(mut arena, device, file, TERRAIN_PROBE_VERTEX, FRAGMENT)?
     defer Draw.destroy(shader_destroy, handle, vertex, 0)
     defer Draw.destroy(shader_destroy, handle, fragment, 0)
     let mesh = terrain_probe_mesh()?
@@ -137,10 +137,18 @@ priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64,
         let binding = copy_to_arena(mut arena, VertexBinding {
             binding: 0, stride: std.mem.size_of<TerrainVertex>().to_u32(), input_rate: 0,
         })
-        let attribute = copy_to_arena(mut arena, VertexAttribute { location: 0, binding: 0, format: 106, offset: 0 })
+        let attributes = arena.alloc_bytes(4 * std.mem.size_of<VertexAttribute>(), std.mem.align_of<VertexAttribute>())
+        let inputs = std.ffi.MutPtr.from_raw<VertexAttribute>(attributes)
+        inputs.write_at(0, VertexAttribute { location: 0, binding: 0, format: 106, offset: 0 })
+        let count = if target.is_some() {
+            inputs.write_at(1, VertexAttribute { location: 1, binding: 0, format: 103, offset: 12 })
+            inputs.write_at(2, VertexAttribute { location: 2, binding: 0, format: 98, offset: 20 })
+            inputs.write_at(3, VertexAttribute { location: 3, binding: 0, format: 98, offset: 24 })
+            4u32
+        } else { 1u32 }
         copy_to_arena(mut arena, VertexInput {
             structure_type: 19, next: 0, flags: 0, binding_count: 1, bindings: binding,
-            attribute_count: 1, attributes: attribute,
+            attribute_count: count, attributes: attributes,
         })
     } else {
         copy_to_arena(mut arena, VertexInput {
@@ -154,6 +162,7 @@ priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64,
     let viewport = 0u64
     let multisample = 0u64
     let blend = 0u64
+    let depth = 0u64
     let stage_count = 1u32
     if target is .Some(color) {
         stage_count = 2
@@ -181,6 +190,15 @@ priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64,
             structure_type: 26, next: 0, flags: 0, logic_enable: 0, logic_op: 0, count: 1,
             attachments: attachment, red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0,
         })
+        let stencil = StencilState {
+            fail_op: 0, pass_op: 0, depth_fail_op: 0, compare_op: 0, compare_mask: 0, write_mask: 0, reference: 0,
+        }
+        let enabled = if terrain_input { 1u32 } else { 0u32 }
+        depth = copy_to_arena(mut arena, DepthStencil {
+            structure_type: 25, next: 0, flags: 0, depth_test: enabled, depth_write: enabled,
+            compare_op: 4, depth_bounds: 0, stencil_test: 0, front: stencil, back: stencil,
+            min_depth_bounds: 0.0, max_depth_bounds: 1.0,
+        })
     }
     let rasterization = copy_to_arena(mut arena, Rasterization {
         structure_type: 23, next: 0, flags: 0, depth_clamp: 0, discard: 2 - stage_count,
@@ -190,7 +208,7 @@ priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64,
     let info = copy_to_arena(mut arena, GraphicsPipelineInfo {
         structure_type: 28, next: 0, flags: 0, stage_count: stage_count, stages: stages,
         vertex_input: input, input_assembly: assembly, tessellation: 0, viewport: viewport,
-        rasterization: rasterization, multisample: multisample, depth_stencil: 0, blend: blend, dynamic: 0,
+        rasterization: rasterization, multisample: multisample, depth_stencil: depth, blend: blend, dynamic: 0,
         layout: layout, render_pass: pass, subpass: 0, base_handle: 0, base_index: -1,
     })
     let create = device_proc(device, c"vkCreateGraphicsPipelines")?

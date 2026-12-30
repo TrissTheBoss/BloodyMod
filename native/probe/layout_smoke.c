@@ -24,3 +24,10 @@ _Static_assert(offsetof(VkPhysicalDeviceMemoryProperties, memoryTypes) == 4, "me
 _Static_assert(sizeof(VkMemoryType) == 8, "VkMemoryType size");
 _Static_assert(sizeof(VkVertexInputBindingDescription) == 12, "vertex binding size");
 _Static_assert(sizeof(VkVertexInputAttributeDescription) == 16, "vertex attribute size");
+_Static_assert(sizeof(VkImageCreateInfo) == 88, "image info size");
+_Static_assert(sizeof(VkImageMemoryBarrier) == 72, "image barrier size");
+_Static_assert(sizeof(VkSamplerCreateInfo) == 80, "sampler info size");
+_Static_assert(sizeof(VkPipelineDepthStencilStateCreateInfo) == 104, "depth stencil state size");
+_Static_assert(sizeof(VkPhysicalDeviceProperties) == 824, "device properties size");
+_Static_assert(offsetof(VkPhysicalDeviceProperties, limits.timestampPeriod) == 720, "timestamp period");
+_Static_assert(sizeof(VkQueryPoolCreateInfo) == 32, "timestamp pool info size");

@@ -6,8 +6,10 @@ Package {
         symbols: [
             "LoadLibraryExA", "GetProcAddress", "FreeLibrary", "@indirect",
             "bloodymod_surface_create", "bloodymod_surface_resize", "bloodymod_surface_present", "bloodymod_surface_destroy",
-            "bloodymod_terrain_probe",
+            "bloodymod_terrain_probe", "bloodymod_terrain_atlas_upload", "bloodymod_terrain_section_upload",
+            "bloodymod_terrain_camera", "bloodymod_terrain_clear", "bloodymod_terrain_timing",
         ]
         windows: Link { libs: ["kernel32"] }
     }
+    deps: [Dep { name: "math", source: .Blood }]
 }

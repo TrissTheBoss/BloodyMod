@@ -32,7 +32,7 @@ pub fn surface_create(window: u64, module: u64, shader_path: [u8], mut token: u6
 pub fn surface_resize(token: u64, width: u32, height: u32) -> i32 {
     if width == 0 || height == 0 { return RETRY_SURFACE }
     provide { std.Unsafe } {
-        provide { Loader, Vulkan, Wsi, Draw } {
+        provide { Loader, Vulkan, Wsi, Draw, Buffer } {
             let .Some(window) = std.hot.try_box_take<WindowRenderer>(token) else { return INVALID_SURFACE }
             let arena = std.arena.SlabArena.new()
             defer std.arena.SlabArena.free(move arena)
@@ -48,12 +48,12 @@ pub fn surface_resize(token: u64, width: u32, height: u32) -> i32 {
 @export("bloodymod_surface_present")
 pub fn surface_present(token: u64) -> i32 {
     provide { std.Unsafe } {
-        provide { Loader, Vulkan, Wsi, Draw, Buffer } {
+        provide { Loader, Vulkan, Wsi, Draw, Buffer, Descriptor, Timestamp } {
             let .Some(window) = std.hot.try_box_take<WindowRenderer>(token) else { return INVALID_SURFACE }
             let arena = std.arena.SlabArena.new()
             defer std.arena.SlabArena.free(move arena)
             let status = if window.swapchain == 0 { RETRY_SURFACE } else {
-                match try render_present(mut arena, window) {
+                match try render_present(mut arena, mut window) {
                     .Ok(code) => code,
                     .Err(_) => SURFACE_FAILURE,
                 }
@@ -61,6 +61,18 @@ pub fn surface_present(token: u64) -> i32 {
             return_window(token, move window, status)
         }
     }
+}
+
+@export("bloodymod_terrain_timing")
+pub fn terrain_timing(token: u64, mut elapsed_ns: u64) -> i32 {
+    elapsed_ns = 0
+    std.hot.try_with_box_mut<WindowRenderer, i32>(token) { window =>
+        if window.timestamp_bits == 0 { return SURFACE_FAILURE }
+        window.measure_terrain = true
+        elapsed_ns = window.terrain_ns
+        window.terrain_ns = 0
+        0
+    } ?? INVALID_SURFACE
 }
 
 @export("bloodymod_surface_destroy")
@@ -80,4 +92,79 @@ priv fn return_window(token: u64, move window: WindowRenderer, status: i32) -> i
         return INVALID_SURFACE
     }
     status
+}
+
+@export("bloodymod_terrain_atlas_upload")
+pub fn terrain_atlas_upload(token: u64, width: u32, height: u32, pixels: [u8]) -> i32 {
+    if width == 0 || height == 0 || width > 4096 || height > 4096 { return INVALID_SURFACE }
+    if pixels.len() != width.to_u64() * height.to_u64() * 4 { return INVALID_SURFACE }
+    provide { std.Unsafe } {
+        provide { Loader, Vulkan, Draw, Buffer, Image, Descriptor } {
+            let .Some(window) = std.hot.try_box_take<WindowRenderer>(token) else { return INVALID_SURFACE }
+            let arena = std.arena.SlabArena.new()
+            defer std.arena.SlabArena.free(move arena)
+            let status = match try replace_atlas(mut arena, mut window, width, height, pixels) {
+                .Ok(_) => 0,
+                .Err(_) => SURFACE_FAILURE,
+            }
+            return_window(token, move window, status)
+        }
+    }
+}
+
+priv fn replace_atlas(mut arena: std.arena.SlabArena, mut window: WindowRenderer, width: u32, height: u32, pixels: [u8])
+    needs { Vulkan, Draw, Buffer, Image, Descriptor, std.Unsafe } fails { DrawError } {
+    let replacement = upload_atlas(mut arena, window, width, height, pixels)?
+    errdefer destroy_image(window.device, replacement)
+    let binding = if window.atlas_binding is .Some(binding) { binding } else {
+        let binding = create_atlas_binding(mut arena, window.device)?
+        window.atlas_binding = .Some(binding)
+        binding
+    }
+    if window.pass != 0 { build_terrain_pipeline(mut arena, mut window)? }
+    write_atlas_binding(mut arena, window.device, binding, replacement)?
+    if window.atlas is .Some(old) { destroy_image(window.device, old) }
+    window.atlas = .Some(replacement)
+}
+
+@export("bloodymod_terrain_section_upload")
+pub fn terrain_section_upload(token: u64, x: i32, y: i32, z: i32, cells: [TerrainCell], quads: [TerrainQuad]) -> i32 {
+    if x % 16 != 0 || y % 16 != 0 || z % 16 != 0 { return INVALID_SURFACE }
+    let mesh = build_section(cells, quads) catch { TerrainError.InvalidSnapshot => return INVALID_SURFACE }
+    provide { std.Unsafe } {
+        provide { Loader, Vulkan, Draw, Buffer } {
+            let .Some(window) = std.hot.try_box_take<WindowRenderer>(token) else { return INVALID_SURFACE }
+            let arena = std.arena.SlabArena.new()
+            defer std.arena.SlabArena.free(move arena)
+            let origin = SectionOrigin { x: x, y: y, z: z }
+            let status = match try store_section(mut arena, mut window, origin, mesh) {
+                .Ok(_) => 0,
+                .Err(_) => SURFACE_FAILURE,
+            }
+            return_window(token, move window, status)
+        }
+    }
+}
+
+@export("bloodymod_terrain_camera")
+pub fn terrain_camera(token: u64, x: f64, y: f64, z: f64, matrices: [f32]) -> i32 {
+    if matrices.len() != 32 { return INVALID_SURFACE }
+    let camera = TerrainCamera { x: x, y: y, z: z,
+        projection_view: matrix_from_slice(matrices[0..16]).mul(matrix_from_slice(matrices[16..32])),
+    }
+    std.hot.try_with_box_mut<WindowRenderer, i32>(token) { window =>
+        window.camera = .Some(camera)
+        0
+    } ?? INVALID_SURFACE
+}
+
+@export("bloodymod_terrain_clear")
+pub fn terrain_clear(token: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Loader, Vulkan, Draw } {
+            let .Some(window) = std.hot.try_box_take<WindowRenderer>(token) else { return INVALID_SURFACE }
+            clear_sections(mut window)
+            return_window(token, move window, 0)
+        }
+    }
 }

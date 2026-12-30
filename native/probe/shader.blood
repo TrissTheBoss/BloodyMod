@@ -24,6 +24,40 @@ void main() {
 }
 """
 
+priv const TERRAIN_VERTEX: str = """
+#version 450
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec2 atlasUv;
+layout(location = 2) in uint packedTint;
+layout(location = 3) in uint packedLight;
+layout(push_constant) uniform DrawState { mat4 modelClip; uint cutout; } drawState;
+layout(location = 0) out vec2 texCoord;
+layout(location = 1) out vec3 tint;
+void main() {
+    gl_Position = drawState.modelClip * vec4(position, 1.0);
+    gl_Position.y = -gl_Position.y;
+    texCoord = atlasUv;
+    vec3 srgb = vec3((packedTint >> 16) & 255u, (packedTint >> 8) & 255u, packedTint & 255u) / 255.0;
+    vec3 linear = mix(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), srgb));
+    float light = float(max((packedLight >> 4) & 15u, packedLight & 15u)) / 15.0;
+    tint = linear * mix(0.12, 1.0, light * light);
+}
+"""
+
+priv const TERRAIN_FRAGMENT: str = """
+#version 450
+layout(set = 0, binding = 0) uniform sampler2D blockAtlas;
+layout(push_constant) uniform DrawState { mat4 modelClip; uint cutout; } drawState;
+layout(location = 0) in vec2 texCoord;
+layout(location = 1) in vec3 tint;
+layout(location = 0) out vec4 color;
+void main() {
+    vec4 texel = texture(blockAtlas, texCoord);
+    if (drawState.cutout != 0u && texel.a < 0.5) discard;
+    color = vec4(texel.rgb * tint, 1.0);
+}
+"""
+
 priv extern service Shaderc {
     @indirect fn initialize(address: u64) -> u64
     @indirect fn release(address: u64, object: u64)
@@ -65,7 +99,7 @@ priv fn compile_shader(
     device_create(device, device_proc(device, c"vkCreateShaderModule")?, info)?
 }
 
-priv fn verify_shaders(mut arena: std.arena.SlabArena, device: Device, file: std.ffi.CStr, vertex_source: str) -> (u64, u64)
+priv fn verify_shaders(mut arena: std.arena.SlabArena, device: Device, file: std.ffi.CStr, vertex_source: str, fragment_source: str) -> (u64, u64)
     needs { Loader, Shaderc, Vulkan, Draw, std.Unsafe, std.sys.Stdio, std.mem.Arena } fails { DrawError } {
     let module = Loader.open(file, 0, 0x1100)
     if module == 0 { fail .InvalidShader }
@@ -101,7 +135,7 @@ priv fn verify_shaders(mut arena: std.arena.SlabArena, device: Device, file: std
     let destroy = device_proc(device, c"vkDestroyShaderModule")?
     let vertex = compile_shader(mut arena, device, api, compiler, options, vertex_source, 0, c"probe.vert")?
     errdefer Draw.destroy(destroy, device.handle, vertex, 0)
-    let fragment = compile_shader(mut arena, device, api, compiler, options, FRAGMENT, 1, c"triangle.frag")?
+    let fragment = compile_shader(mut arena, device, api, compiler, options, fragment_source, 1, c"probe.frag")?
     std.sys.Stdio.eprintln("Vulkan 1.2 vertex and fragment shader modules created")
     (vertex, fragment)
 }

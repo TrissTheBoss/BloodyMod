@@ -1,0 +1,186 @@
+namespace vulkan_probe
+
+priv const MAX_RESIDENT_SECTIONS: u64 = 128
+
+@derive(Copy)
+priv struct SectionOrigin {
+    priv x: i32
+    priv y: i32
+    priv z: i32
+}
+
+@derive(Copy)
+priv struct ResidentSection {
+    priv origin: SectionOrigin
+    priv opaque: Option<TerrainBuffer>
+    priv cutout: Option<TerrainBuffer>
+}
+
+@derive(Copy)
+priv struct TerrainCamera {
+    priv x: f64
+    priv y: f64
+    priv z: f64
+    priv projection_view: math.Mat4
+}
+
+@repr(C)
+@derive(Copy)
+priv struct TerrainPush {
+    priv model_clip: math.Mat4
+    priv cutout: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct PushRange {
+    priv stage: u32
+    priv offset: u32
+    priv size: u32
+}
+
+priv fn matrix_from_slice(values: [f32]) -> math.Mat4 {
+    math.Mat4.from_cols(
+        math.Vec4.new(values[0], values[1], values[2], values[3]),
+        math.Vec4.new(values[4], values[5], values[6], values[7]),
+        math.Vec4.new(values[8], values[9], values[10], values[11]),
+        math.Vec4.new(values[12], values[13], values[14], values[15]),
+    )
+}
+
+priv fn destroy_section(device: Device, section: ResidentSection) needs { Vulkan, Draw } {
+    if section.opaque is .Some(geometry) { destroy_terrain_buffer(device, geometry) }
+    if section.cutout is .Some(geometry) { destroy_terrain_buffer(device, geometry) }
+}
+
+priv fn clear_sections(mut window: WindowRenderer) needs { Vulkan, Draw } {
+    for section in window.sections { destroy_section(window.device, section) }
+    window.sections.clear()
+    window.camera = .None
+}
+
+priv fn store_section(mut arena: std.arena.SlabArena, mut window: WindowRenderer, origin: SectionOrigin, mesh: TerrainMesh)
+    needs { Vulkan, Draw, Buffer, std.Unsafe } fails { DrawError } {
+    let existing = window.sections.len()
+    for i in 0..window.sections.len() {
+        let current = window.sections[i].origin
+        if origin.x == current.x && origin.y == current.y && origin.z == current.z {
+            existing = i
+            break
+        }
+    }
+    if existing >= MAX_RESIDENT_SECTIONS { fail .FailedCall }
+    let properties = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceMemoryProperties"))?
+    let opaque: Option<TerrainBuffer> = if mesh.opaque.is_empty() { .None } else {
+        .Some(upload_terrain(mut arena, window.device, window.physical, properties, mesh.opaque)?)
+    }
+    errdefer { if opaque is .Some(geometry) { destroy_terrain_buffer(window.device, geometry) } }
+    let cutout: Option<TerrainBuffer> = if mesh.cutout.is_empty() { .None } else {
+        .Some(upload_terrain(mut arena, window.device, window.physical, properties, mesh.cutout)?)
+    }
+    let replacement = ResidentSection { origin: origin, opaque: opaque, cutout: cutout }
+    if existing == window.sections.len() {
+        window.sections.push(move replacement)
+    } else {
+        let old = window.sections[existing]
+        window.sections[existing] = replacement
+        destroy_section(window.device, old)
+    }
+}
+
+priv fn build_terrain_pipeline(mut arena: std.arena.SlabArena, mut window: WindowRenderer)
+    needs { Vulkan, Draw, std.Unsafe } fails { DrawError } {
+    if window.terrain_pipeline != 0 { return }
+    let .Some(binding) = window.atlas_binding else { return }
+    let descriptor_layout = binding.layout
+    let sets = copy_to_arena(mut arena, move descriptor_layout)
+    let range = copy_to_arena(mut arena, PushRange { stage: 17, offset: 0, size: std.mem.size_of<TerrainPush>().to_u32() })
+    let layout_info = copy_to_arena(mut arena, PipelineLayoutInfo {
+        structure_type: 30, next: 0, flags: 0, set_count: 1, sets: sets, push_count: 1, pushes: range,
+    })
+    let layout = device_create(window.device, device_proc(window.device, c"vkCreatePipelineLayout")?, layout_info)?
+    errdefer drop_device_object(window.device, c"vkDestroyPipelineLayout", layout)
+    let pipeline = make_pipeline(mut arena, window.device, window.pass, layout, window.terrain_vertex,
+        .Some(ColorTarget { fragment: window.terrain_fragment, width: window.width, height: window.height }), true)?
+    window.terrain_layout = layout
+    window.terrain_pipeline = pipeline
+}
+
+priv fn terrain_clip(camera: TerrainCamera, origin: SectionOrigin) -> math.Mat4 {
+    let offset = math.Vec3.new(
+        (origin.x.to_f64() - camera.x).to_f32(),
+        (origin.y.to_f64() - camera.y).to_f32(),
+        (origin.z.to_f64() - camera.z).to_f32(),
+    )
+    camera.projection_view.mul(math.Mat4.from_translation(offset))
+}
+
+priv fn section_visible(matrix: math.Mat4) -> bool {
+    // Clip a padded section box, accounting for baked models that extend beyond their block.
+    let outside = 63u32
+    for z in 0..2 {
+        for y in 0..2 {
+            for x in 0..2 {
+                let clip = matrix.mul_vec4(math.Vec4.new(x.to_f32() * 18.0 - 1.0,
+                    y.to_f32() * 18.0 - 1.0, z.to_f32() * 18.0 - 1.0, 1.0))
+                let code = 0u32
+                if clip.x < -clip.w { code = code | 1 }
+                if clip.x > clip.w { code = code | 2 }
+                if clip.y < -clip.w { code = code | 4 }
+                if clip.y > clip.w { code = code | 8 }
+                if clip.z < 0.0 { code = code | 16 }
+                if clip.z > clip.w { code = code | 32 }
+                outside = outside & code
+                if outside == 0 { return true }
+            }
+        }
+    }
+    false
+}
+
+priv struct TerrainDispatch {
+    priv pipeline: u64
+    priv set: u64
+    priv push: u64
+    priv vertices: u64
+    priv draw: u64
+}
+
+priv fn draw_resident(mut arena: std.arena.SlabArena, window: WindowRenderer, command: u64)
+    needs { Vulkan, Draw, Buffer, Descriptor, std.Unsafe } fails { DrawError } {
+    let .Some(camera) = window.camera else { return }
+    let .Some(binding) = window.atlas_binding else { return }
+    let device = window.device
+    let api = TerrainDispatch {
+        pipeline: device_proc(device, c"vkCmdBindPipeline")?,
+        set: device_proc(device, c"vkCmdBindDescriptorSets")?,
+        push: device_proc(device, c"vkCmdPushConstants")?,
+        vertices: device_proc(device, c"vkCmdBindVertexBuffers")?,
+        draw: device_proc(device, c"vkCmdDraw")?,
+    }
+    Draw.bind(api.pipeline, command, 0, window.terrain_pipeline)
+    let descriptor = binding.set
+    let sets = copy_to_arena(mut arena, move descriptor)
+    Descriptor.bind(api.set, command, 0, window.terrain_layout, 0, 1, sets, 0, 0)
+    let offsets = copy_to_arena(mut arena, 0u64)
+    for layer in 0..2 {
+        for section in window.sections {
+            let geometry = if layer == 0 { section.opaque } else { section.cutout }
+            if geometry is .Some(buffer) {
+                let clip = terrain_clip(camera, section.origin)
+                if !section_visible(clip) { continue }
+                let push = copy_to_arena(mut arena, TerrainPush { model_clip: clip, cutout: layer.to_u32() })
+                Descriptor.push(api.push, command, window.terrain_layout, 17, 0, std.mem.size_of<TerrainPush>().to_u32(), push)
+                let handle = buffer.buffer
+                let buffers = copy_to_arena(mut arena, move handle)
+                Buffer.bind_vertices(api.vertices, command, 0, 1, buffers, offsets)
+                Draw.draw(api.draw, command, buffer.vertices, 1, 0, 0)
+            }
+        }
+    }
+}
+
+test "section bounds outside Vulkan clip space are rejected" {
+    assert section_visible(math.Mat4.IDENTITY)
+    assert !section_visible(math.Mat4.from_translation(math.Vec3.new(20.0, 0.0, 0.0)))
+}

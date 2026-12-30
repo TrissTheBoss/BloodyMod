@@ -454,6 +454,35 @@ priv struct ClearColor {
     priv alpha: f32
 }
 
+@repr(C)
+@derive(Copy)
+priv struct StencilState {
+    priv fail_op: i32
+    priv pass_op: i32
+    priv depth_fail_op: i32
+    priv compare_op: i32
+    priv compare_mask: u32
+    priv write_mask: u32
+    priv reference: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct DepthStencil {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv depth_test: u32
+    priv depth_write: u32
+    priv compare_op: i32
+    priv depth_bounds: u32
+    priv stencil_test: u32
+    priv front: StencilState
+    priv back: StencilState
+    priv min_depth_bounds: f32
+    priv max_depth_bounds: f32
+}
+
 test "Windows x64 Vulkan record layout matches Khronos headers" {
     assert std.mem.size_of<ApplicationInfo>() == 48
     assert std.mem.size_of<InstanceCreateInfo>() == 64

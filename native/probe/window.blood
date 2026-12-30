@@ -34,6 +34,18 @@ priv struct WindowRenderer {
     priv pass: u64
     priv layout: u64
     priv pipeline: u64
+    priv atlas: Option<GpuImage>
+    priv atlas_binding: Option<AtlasBinding>
+    priv depth: Option<GpuImage>
+    priv terrain_vertex: u64
+    priv terrain_fragment: u64
+    priv terrain_layout: u64
+    priv terrain_pipeline: u64
+    priv sections: Vec<ResidentSection>
+    priv camera: Option<TerrainCamera>
+    priv timestamp_bits: u32
+    priv measure_terrain: bool
+    priv terrain_ns: u64
 }
 
 priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module: u64, shader_path: std.ffi.CStr) -> WindowRenderer
@@ -77,7 +89,7 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
     check(Vulkan.physical_devices(enumerate, instance, mut count, devices))?
     if count == 0 { fail .FailedCall }
     let physical = std.ffi.Ptr.from_raw<u64>(devices).read()
-    let family = choose_queue(mut arena, physical, queue_families, .Some((surface_support, surface)))?
+    let (family, timestamp_bits) = choose_queue(mut arena, physical, queue_families, .Some((surface_support, surface)))?
     let priority = copy_to_arena(mut arena, 1.0f32)
     let queue_info = copy_to_arena(mut arena, DeviceQueueInfo {
         structure_type: 2, next: 0, flags: 0, family: family, count: 1, priorities: priority,
@@ -98,11 +110,21 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
     let queue = 0u64
     Draw.queue(get_queue, handle, family, 0, mut queue)
     let _ = required(queue)?
-    let (vertex, fragment) = verify_shaders(mut arena, device, shader_path, VERTEX)?
+    let destroy_shader = device_proc(device, c"vkDestroyShaderModule")?
+    let (vertex, fragment) = verify_shaders(mut arena, device, shader_path, VERTEX, FRAGMENT)?
+    errdefer {
+        Draw.destroy(destroy_shader, handle, vertex, 0)
+        Draw.destroy(destroy_shader, handle, fragment, 0)
+    }
+    let (terrain_vertex, terrain_fragment) = verify_shaders(mut arena, device, shader_path, TERRAIN_VERTEX, TERRAIN_FRAGMENT)?
     WindowRenderer {
         library: library, resolver: resolver, instance: instance, surface: surface, physical: physical,
         device: device, queue: queue, family: family, vertex: vertex, fragment: fragment,
         swapchain: 0, width: 0, height: 0, format: 0, pass: 0, layout: 0, pipeline: 0,
+        atlas: .None, atlas_binding: .None, depth: .None,
+        terrain_vertex: terrain_vertex, terrain_fragment: terrain_fragment, terrain_layout: 0,
+        terrain_pipeline: 0, sections: [], camera: .None, timestamp_bits: timestamp_bits,
+        measure_terrain: false, terrain_ns: 0,
     }
 }
 
@@ -113,20 +135,31 @@ priv fn drop_device_object(device: Device, name: std.ffi.CStr, object: u64) need
 }
 
 priv fn drop_swapchain(mut window: WindowRenderer) needs { Vulkan, Draw } {
+    drop_device_object(window.device, c"vkDestroyPipeline", window.terrain_pipeline)
+    drop_device_object(window.device, c"vkDestroyPipelineLayout", window.terrain_layout)
     drop_device_object(window.device, c"vkDestroyPipeline", window.pipeline)
     drop_device_object(window.device, c"vkDestroyPipelineLayout", window.layout)
     drop_device_object(window.device, c"vkDestroyRenderPass", window.pass)
     drop_device_object(window.device, c"vkDestroySwapchainKHR", window.swapchain)
+    if window.depth is .Some(depth) { destroy_image(window.device, depth) }
     window.swapchain = 0
     window.pipeline = 0
     window.layout = 0
     window.pass = 0
+    window.terrain_pipeline = 0
+    window.terrain_layout = 0
+    window.depth = .None
 }
 
 priv fn close_window_renderer(move window: WindowRenderer) needs { Vulkan, Draw, Loader } {
     drop_swapchain(mut window)
+    clear_sections(mut window)
+    if window.atlas_binding is .Some(binding) { destroy_atlas_binding(window.device, binding) }
+    if window.atlas is .Some(atlas) { destroy_image(window.device, atlas) }
     drop_device_object(window.device, c"vkDestroyShaderModule", window.fragment)
     drop_device_object(window.device, c"vkDestroyShaderModule", window.vertex)
+    drop_device_object(window.device, c"vkDestroyShaderModule", window.terrain_vertex)
+    drop_device_object(window.device, c"vkDestroyShaderModule", window.terrain_fragment)
     let destroy_device = Vulkan.proc(window.resolver, window.instance, c"vkDestroyDevice")
     let destroy_surface = Vulkan.proc(window.resolver, window.instance, c"vkDestroySurfaceKHR")
     let destroy_instance = Vulkan.proc(window.resolver, window.instance, c"vkDestroyInstance")
@@ -145,15 +178,20 @@ priv fn surface_format(mut arena: std.arena.SlabArena, window: WindowRenderer) -
     let address = arena.alloc_bytes(count.to_u64() * std.mem.size_of<SurfaceFormat>(), std.mem.align_of<SurfaceFormat>())
     check(Wsi.formats(query, window.physical, window.surface, mut count, address))?
     let formats = std.ffi.Ptr.from_raw<SurfaceFormat>(address)
+    let fallback: Option<SurfaceFormat> = .None
     for i in 0..count.to_u64() {
         let candidate = formats.read_at(i)
-        if candidate.color_space == 0 && (candidate.format == 44 || candidate.format == 50) { return candidate }
+        if candidate.color_space != 0 { continue }
+        // The atlas and tint are decoded to linear light by the terrain pipeline.
+        if candidate.format == 50 { return candidate }
+        if candidate.format == 44 { fallback = .Some(candidate) }
     }
+    if fallback is .Some(candidate) { return candidate }
     fail .FailedCall
 }
 
 priv fn configure_window(mut arena: std.arena.SlabArena, mut window: WindowRenderer, width: u32, height: u32)
-    needs { Vulkan, Wsi, Draw, std.Unsafe } fails { DrawError } {
+    needs { Vulkan, Wsi, Draw, Buffer, std.Unsafe } fails { DrawError } {
     let caps_address = arena.alloc_bytes(std.mem.size_of<SurfaceCapabilities>(), std.mem.align_of<SurfaceCapabilities>())
     let caps_proc = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))?
     check(Wsi.capabilities(caps_proc, window.physical, window.surface, caps_address))?
@@ -175,22 +213,32 @@ priv fn configure_window(mut arena: std.arena.SlabArena, mut window: WindowRende
     window.width = w
     window.height = h
     window.format = format.format
+    let properties = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceMemoryProperties"))?
+    window.depth = .Some(allocate_image(mut arena, window, properties, w, h, 124, 32, 2)?)
     build_color_pipeline(mut arena, mut window)?
+    build_terrain_pipeline(mut arena, mut window)?
 }
 
 priv fn build_color_pipeline(mut arena: std.arena.SlabArena, mut window: WindowRenderer)
     needs { Vulkan, Draw, std.Unsafe } fails { DrawError } {
-    let attachment = copy_to_arena(mut arena, Attachment {
+    let attachments = arena.alloc_bytes(2 * std.mem.size_of<Attachment>(), std.mem.align_of<Attachment>())
+    let attachment_list = std.ffi.MutPtr.from_raw<Attachment>(attachments)
+    attachment_list.write_at(0, Attachment {
         flags: 0, format: window.format, samples: 1, load: 1, store: 0, stencil_load: 2, stencil_store: 1,
         initial_layout: 0, final_layout: 1000001002,
     })
+    attachment_list.write_at(1, Attachment {
+        flags: 0, format: 124, samples: 1, load: 1, store: 1, stencil_load: 2, stencil_store: 1,
+        initial_layout: 0, final_layout: 3,
+    })
     let color = copy_to_arena(mut arena, AttachmentReference { index: 0, layout: 2 })
+    let depth = copy_to_arena(mut arena, AttachmentReference { index: 1, layout: 3 })
     let subpass = copy_to_arena(mut arena, Subpass {
         flags: 0, bind_point: 0, input_count: 0, inputs: 0, color_count: 1, colors: color,
-        resolve: 0, depth_stencil: 0, preserve_count: 0, preserve: 0,
+        resolve: 0, depth_stencil: depth, preserve_count: 0, preserve: 0,
     })
     let info = copy_to_arena(mut arena, RenderPassInfo {
-        structure_type: 38, next: 0, flags: 0, attachment_count: 1, attachments: attachment,
+        structure_type: 38, next: 0, flags: 0, attachment_count: 2, attachments: attachments,
         subpass_count: 1, subpasses: subpass, dependency_count: 0, dependencies: 0,
     })
     window.pass = device_create(window.device, device_proc(window.device, c"vkCreateRenderPass")?, info)?

@@ -6,6 +6,7 @@ import com.mojang.renderpearl.api.commands.GpuFence;
 import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.device.GpuSurface;
 import dev.bloodymod.client.BloodSurface;
+import dev.bloodymod.client.TerrainPassBenchmark;
 import java.util.function.BooleanSupplier;
 import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.Final;
@@ -28,8 +29,17 @@ abstract class MinecraftSurfaceMixin {
         return experimental == null ? device.createSurface(sdlWindow, visible, dxgi) : experimental;
     }
 
+    @Inject(method = "renderFrame", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/renderer/GameRenderer;render()V"))
+    private void bloodymod$updateTerrain(boolean tick, CallbackInfo callback) {
+        if (windowSurface instanceof BloodSurface surface) {
+            surface.updateTerrain((Minecraft) (Object) this);
+        }
+    }
+
     @Inject(method = "close", at = @At("HEAD"))
     private void bloodymod$drainHostRendering(CallbackInfo callback) {
+        TerrainPassBenchmark.close();
         if (windowSurface instanceof BloodSurface) {
             // The vanilla device still services Minecraft's off-screen work.
             var encoder = RenderSystem.getDevice().createCommandEncoder();

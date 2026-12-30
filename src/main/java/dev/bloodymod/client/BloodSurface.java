@@ -8,6 +8,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.nio.charset.StandardCharsets;
@@ -15,6 +16,7 @@ import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import net.minecraft.client.Minecraft;
 import org.lwjgl.sdl.SDLProperties;
 import org.lwjgl.sdl.SDLVideo;
 import org.slf4j.Logger;
@@ -22,6 +24,7 @@ import org.slf4j.LoggerFactory;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+import static java.lang.foreign.ValueLayout.JAVA_DOUBLE;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
@@ -37,6 +40,12 @@ public final class BloodSurface implements GpuSurface {
     private final MethodHandle resize;
     private final MethodHandle present;
     private final MethodHandle destroy;
+    private final MethodHandle uploadAtlas;
+    private final MethodHandle uploadSection;
+    private final MethodHandle uploadCamera;
+    private final MethodHandle clearTerrain;
+    private final MethodHandle terrainTiming;
+    private BloodTerrain terrain;
     private long token;
     private Configuration configuration;
     private boolean registered;
@@ -57,6 +66,15 @@ public final class BloodSurface implements GpuSurface {
         resize = bind(exports, "bloodymod_surface_resize", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT));
         present = bind(exports, "bloodymod_surface_present", FunctionDescriptor.of(JAVA_INT, JAVA_LONG));
         destroy = bind(exports, "bloodymod_surface_destroy", FunctionDescriptor.of(JAVA_INT, JAVA_LONG));
+        uploadAtlas = bind(exports, "bloodymod_terrain_atlas_upload",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, ADDRESS, JAVA_LONG));
+        uploadSection = bind(exports, "bloodymod_terrain_section_upload",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG));
+        uploadCamera = bind(exports, "bloodymod_terrain_camera",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, ADDRESS, JAVA_LONG));
+        clearTerrain = bind(exports, "bloodymod_terrain_clear", FunctionDescriptor.of(JAVA_INT, JAVA_LONG));
+        terrainTiming = TerrainPassBenchmark.bloodEnabled() ? bind(exports, "bloodymod_terrain_timing",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS)) : null;
     }
 
     public static GpuSurface tryOpen(Window window, Runnable stopClient) {
@@ -73,6 +91,9 @@ public final class BloodSurface implements GpuSurface {
         try {
             surface = new BloodSurface(Path.of(dll), stopClient);
             surface.open(window, Path.of(shaderPath).toAbsolutePath().toString());
+            if ("1".equals(System.getenv("BLOODYMOD_TERRAIN"))) {
+                surface.terrain = new BloodTerrain();
+            }
             LOGGER.info("Blood owns Minecraft window presentation");
             return surface;
         } catch (Throwable failure) {
@@ -118,6 +139,71 @@ public final class BloodSurface implements GpuSurface {
     @Override public boolean isSuboptimal() { return suboptimal; }
     @Override public boolean isAcquired() { return acquired; }
 
+    void uploadTerrainAtlas(int width, int height, MemorySegment pixels) {
+        try {
+            int status = checked((int) uploadAtlas.invokeExact(token, width, height, pixels, pixels.byteSize()), "atlas upload");
+            if (status != SUCCESS) {
+                throw new IllegalStateException("Blood atlas upload returned " + status);
+            }
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Blood could not upload the block atlas", failure);
+        }
+    }
+
+    public void updateTerrain(Minecraft client) {
+        if (terrain != null && !failed) {
+            try {
+                terrain.update(client, this);
+            } catch (RuntimeException failure) {
+                fail(failure);
+            }
+        }
+    }
+
+    long terrainReadyRevision() {
+        return terrain == null || failed ? 0 : terrain.readyRevision();
+    }
+
+    public void markTerrainDirty(int x, int y, int z) {
+        if (terrain != null && !failed) {
+            terrain.markDirty(x, y, z);
+        }
+    }
+
+    void uploadTerrainSection(int x, int y, int z, MemorySegment cells, MemorySegment quads, long count) {
+        try {
+            int status = checked((int) uploadSection.invokeExact(token, x, y, z, cells,
+                (long) TerrainSectionSnapshot.CELL_COUNT, quads, count), "section upload");
+            if (status != SUCCESS) {
+                throw new IllegalStateException("Blood section upload returned " + status);
+            }
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Blood could not upload a terrain section", failure);
+        }
+    }
+
+    void uploadTerrainCamera(double x, double y, double z, MemorySegment matrices) {
+        try {
+            int status = checked((int) uploadCamera.invokeExact(token, x, y, z, matrices, 32L), "camera");
+            if (status != SUCCESS) {
+                throw new IllegalStateException("Blood camera update returned " + status);
+            }
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Blood could not update the terrain camera", failure);
+        }
+    }
+
+    void clearTerrain() {
+        try {
+            int status = checked((int) clearTerrain.invokeExact(token), "clear terrain");
+            if (status != SUCCESS) {
+                throw new IllegalStateException("Blood terrain clear returned " + status);
+            }
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Blood could not clear terrain sections", failure);
+        }
+    }
+
     @Override
     public void configure(Configuration desired) throws SurfaceException {
         try {
@@ -160,6 +246,16 @@ public final class BloodSurface implements GpuSurface {
     public void present() {
         acquired = false;
         try {
+            if (terrainTiming != null && TerrainPassBenchmark.bloodEnabled() && terrainReadyRevision() > 0) {
+                try (var scratch = Arena.ofConfined()) {
+                    var elapsed = scratch.allocate(JAVA_LONG);
+                    int timingStatus = checked((int) terrainTiming.invokeExact(token, elapsed), "terrain timing");
+                    if (timingStatus != SUCCESS) {
+                        throw new IllegalStateException("Blood terrain timing returned " + timingStatus);
+                    }
+                    TerrainPassBenchmark.sample(elapsed.get(JAVA_LONG, 0));
+                }
+            }
             int status = checked((int) present.invokeExact(token), "present");
             if (status == RECONFIGURE) {
                 suboptimal = true;
@@ -189,6 +285,10 @@ public final class BloodSurface implements GpuSurface {
         } catch (Throwable failure) {
             LOGGER.error("Blood surface disposal failed", failure);
         } finally {
+            if (terrain != null) {
+                terrain.close();
+                terrain = null;
+            }
             leaveThread();
         }
     }

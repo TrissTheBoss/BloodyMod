@@ -1,9 +1,17 @@
 package dev.bloodymod.client;
 
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Optional;
+import dev.bloodymod.client.mixin.MinecraftSurfaceAccess;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.levelgen.FlatLevelSource;
+import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -13,10 +21,23 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
 
     @Override
     public void runTest(ClientGameTestContext context) {
+        if ("1".equals(System.getenv("BLOODYMOD_TERRAIN_PASS_FIXTURE"))) {
+            createPassFixture(context);
+            return;
+        }
         var reload = context.computeOnClient(Minecraft::reloadResourcePacks);
         context.waitFor(client -> reload.isDone());
         reload.join();
         LOGGER.info("Explicit resource reload completed");
+        if ("1".equals(System.getenv("BLOODYMOD_TERRAIN_ATLAS_PROBE"))) {
+            int sprites = context.computeOnClient(client -> {
+                if (!(((MinecraftSurfaceAccess) client).bloodymod$windowSurface() instanceof BloodSurface surface)) {
+                    throw new IllegalStateException("The terrain atlas probe requires the opt-in Blood surface");
+                }
+                return TerrainAtlasSnapshot.upload(client, surface);
+            });
+            LOGGER.info("Blood uploaded {} block sprites to a Vulkan atlas", sprites);
+        }
 
         var builder = context.worldBuilder().setUseConsistentSettings(true).adjustSettings(settings -> {
             settings.setName("BloodyMod Terrain Benchmark");
@@ -28,6 +49,7 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
         });
         var world = builder.create();
         var save = world.getWorldSave();
+        boolean liveTerrain = "1".equals(System.getenv("BLOODYMOD_TERRAIN"));
         try (world) {
             world.getConnection().waitForChunksRender();
             world.getServer().runCommand("gamerule minecraft:advance_time false");
@@ -48,13 +70,83 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
                 }
                 LOGGER.info("Blood built terrain meshes with {} opaque and {} cutout vertices", counts.opaque(), counts.cutout());
             }
+            if (liveTerrain) {
+                context.waitFor(client -> terrainRevision(client) > 0);
+                long beforeReload = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
+                var worldReload = context.computeOnClient(Minecraft::reloadResourcePacks);
+                context.waitFor(client -> worldReload.isDone());
+                worldReload.join();
+                context.waitFor(client -> terrainRevision(client) > beforeReload);
+                LOGGER.info("Blood rebuilt terrain after an in-world resource reload");
+                long initial = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
+                world.getServer().runCommand("setblock -8 75 8 minecraft:gold_block");
+                context.waitFor(client -> terrainRevision(client) > initial);
+                LOGGER.info("Blood refreshed terrain after a block update");
+                long beforeSwitch = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
+                world.getServer().runCommand("execute in minecraft:the_nether run tp @p 0 96 0");
+                context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.NETHER)
+                    && terrainRevision(client) > beforeSwitch);
+                LOGGER.info("Blood uploaded terrain after a dimension switch");
+                long nether = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
+                world.getServer().runCommand("execute in minecraft:overworld run tp @p 0.5 87 0.5 45 45");
+                context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.OVERWORLD)
+                    && terrainRevision(client) > nether);
+            }
         }
         context.waitFor(client -> client.level == null);
         try (var reopened = save.open()) {
             reopened.getConnection().waitForChunksRender();
+            if (liveTerrain) {
+                context.waitFor(client -> terrainRevision(client) > 0);
+            }
             LOGGER.info("Benchmark world reopened");
         }
         context.waitFor(client -> client.level == null);
         LOGGER.info("World join, leave, and reopen completed");
+    }
+
+    private static long terrainRevision(Minecraft client) {
+        if (((MinecraftSurfaceAccess) client).bloodymod$windowSurface() instanceof BloodSurface surface) {
+            return surface.terrainReadyRevision();
+        }
+        throw new IllegalStateException("The live terrain test requires the opt-in Blood surface");
+    }
+
+    private static void createPassFixture(ClientGameTestContext context) {
+        var builder = context.worldBuilder().setUseConsistentSettings(true).adjustSettings(settings -> {
+            settings.setName("BloodyMod Terrain Pass Benchmark");
+            settings.setSeed("2604");
+            settings.setGenerateStructures(false);
+            settings.updateDimensions((registries, dimensions) -> {
+                var biomes = registries.lookupOrThrow(Registries.BIOME);
+                var flat = FlatLevelGeneratorSettings.getDefault(biomes,
+                    registries.lookupOrThrow(Registries.STRUCTURE_SET),
+                    registries.lookupOrThrow(Registries.PLACED_FEATURE));
+                var empty = flat.withBiomeAndLayers(List.of(), Optional.empty(), biomes.getOrThrow(Biomes.PLAINS));
+                return dimensions.replaceOverworldGenerator(registries, new FlatLevelSource(empty));
+            });
+        });
+        try (var world = builder.create()) {
+            world.getConnection().waitForChunksRender();
+            var server = world.getServer();
+            server.runCommand("gamerule minecraft:advance_time false");
+            server.runCommand("gamerule minecraft:advance_weather false");
+            server.runCommand("time set noon");
+            server.runCommand("weather clear");
+            server.runCommand("gamemode spectator @p");
+            server.runCommand("tp @p 0.5 84 0.5 0 45");
+            world.getConnection().waitForChunksRender();
+            server.runCommand("fill -24 63 0 24 63 31 minecraft:stone");
+            for (int z = 4; z <= 28; z += 8) {
+                for (int x = -20; x <= 20; x += 8) {
+                    int height = 68 + Math.floorMod(x + z, 3) * 2;
+                    server.runCommand("fill %d 64 %d %d %d %d minecraft:oak_log".formatted(x, z, x, height, z));
+                    server.runCommand("fill %d %d %d %d %d %d minecraft:oak_leaves[persistent=true] replace air"
+                        .formatted(x - 2, height - 1, z - 2, x + 2, height + 1, z + 2));
+                }
+            }
+            world.getConnection().waitForChunksRender();
+            LOGGER.info("Bounded opaque and cutout terrain pass fixture created");
+        }
     }
 }
