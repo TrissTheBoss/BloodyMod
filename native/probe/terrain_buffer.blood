@@ -56,12 +56,14 @@ priv struct TerrainBuffer {
     priv memory: u64
     priv vertices: u32
     priv address: u64
+    priv allocated_bytes: u64
 }
 
 @derive(Copy)
 priv struct BufferAllocation {
     priv buffer: u64
     priv memory: u64
+    priv allocated_bytes: u64
 }
 
 priv extern service Buffer {
@@ -108,7 +110,8 @@ priv fn upload_terrain(mut arena: std.arena.SlabArena, device: Device, physical:
         let vertex = vertices[i]
         target.write_at(i, move vertex)
     }
-    TerrainBuffer { buffer: staging.buffer, memory: staging.memory, vertices: vertices.len().to_u32(), address: address }
+    TerrainBuffer { buffer: staging.buffer, memory: staging.memory, vertices: vertices.len().to_u32(), address: address,
+        allocated_bytes: staging.allocated_bytes }
 }
 
 priv fn create_quad_indices(mut arena: std.arena.SlabArena, device: Device, physical: u64, properties: u64, quads: u64) -> BufferAllocation
@@ -161,7 +164,7 @@ priv fn create_host_buffer(mut arena: std.arena.SlabArena, device: Device, physi
     })
     memory = device_create(device, device_proc(device, c"vkAllocateMemory")?, allocation)?
     check(Buffer.bind(device_proc(device, c"vkBindBufferMemory")?, device.handle, buffer, memory, 0))?
-    BufferAllocation { buffer: buffer, memory: memory }
+    BufferAllocation { buffer: buffer, memory: memory, allocated_bytes: requirements.size }
 }
 
 priv fn destroy_buffer(device: Device, allocation: BufferAllocation) needs { Vulkan, Draw } {
@@ -170,7 +173,7 @@ priv fn destroy_buffer(device: Device, allocation: BufferAllocation) needs { Vul
 }
 
 priv fn destroy_terrain_buffer(device: Device, geometry: TerrainBuffer) needs { Vulkan, Draw } {
-    destroy_buffer(device, BufferAllocation { buffer: geometry.buffer, memory: geometry.memory })
+    destroy_buffer(device, BufferAllocation { buffer: geometry.buffer, memory: geometry.memory, allocated_bytes: geometry.allocated_bytes })
 }
 
 priv fn terrain_probe_mesh() -> TerrainMesh fails { DrawError } {

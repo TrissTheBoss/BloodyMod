@@ -46,10 +46,13 @@ priv struct WindowRenderer {
     priv sections: Vec<ResidentSection>
     priv camera: Option<TerrainCamera>
     priv timestamp_bits: u32
+    priv timestamp_period: f32
     priv timing_request: TerrainTiming
     priv timing_result: TerrainDrawSample
     priv profiling: bool
     priv profile: FrameProfile
+    priv profile_retained: u64
+    priv profile_evicted: u64
     priv targets: Vec<FrameTarget>
     priv frames: Vec<FrameSlot>
     priv frame_index: u64
@@ -100,6 +103,13 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
     if count == 0 { fail .FailedCall }
     let physical = std.ffi.Ptr.from_raw<u64>(devices).read()
     let (family, timestamp_bits) = choose_queue(mut arena, physical, queue_families, .Some((surface_support, surface)))?
+    let timestamp_period = if timestamp_bits == 0 { 0.0f32 } else {
+        // Verified against Vulkan-Headers in layout_smoke.c for the Win64 ABI.
+        let data = arena.alloc_bytes(824, 8)
+        let read = required(Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceProperties"))?
+        Timestamp.properties(read, physical, data)
+        std.ffi.Ptr.from_raw<f32>(data + 720).read()
+    }
     let priority = copy_to_arena(mut arena, 1.0f32)
     let queue_info = copy_to_arena(mut arena, DeviceQueueInfo {
         structure_type: 2, next: 0, flags: 0, family: family, count: 1, priorities: priority,
@@ -144,8 +154,9 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
         atlas: .None, atlas_binding: .None,
         terrain_vertex: terrain_vertex, terrain_fragment: terrain_fragment, terrain_layout: 0,
         terrain_pipeline: 0, terrain_indices: .None, terrain_batched: terrain_batched,
-        sections: [], camera: .None, timestamp_bits: timestamp_bits,
+        sections: [], camera: .None, timestamp_bits: timestamp_bits, timestamp_period: timestamp_period,
         timing_request: EMPTY_TERRAIN_TIMING, timing_result: TerrainDrawSample {}, profiling: false, profile: FrameProfile {},
+        profile_retained: 0, profile_evicted: 0,
         targets: [], frames: [], frame_index: 0, submitted: 0, completed: 0, retired: [],
     }
 }

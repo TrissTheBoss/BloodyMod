@@ -64,6 +64,7 @@ priv struct GpuImage {
     priv image: u64
     priv memory: u64
     priv view: u64
+    priv allocated_bytes: u64
 }
 
 priv extern service Image {
@@ -119,7 +120,7 @@ priv fn allocate_image(mut arena: std.arena.SlabArena, window: WindowRenderer, p
     let image = device_create(device, device_proc(device, c"vkCreateImage")?, info)?
     let memory = 0u64
     let view = 0u64
-    errdefer destroy_image(device, GpuImage { image: image, memory: memory, view: view })
+    errdefer destroy_image(device, GpuImage { image: image, memory: memory, view: view, allocated_bytes: 0 })
     let req = arena.alloc_bytes(std.mem.size_of<BufferRequirements>(), std.mem.align_of<BufferRequirements>())
     Buffer.requirements(device_proc(device, c"vkGetImageMemoryRequirements")?, device.handle, image, req)
     let requirements = std.ffi.Ptr.from_raw<BufferRequirements>(req).read()
@@ -134,7 +135,7 @@ priv fn allocate_image(mut arena: std.arena.SlabArena, window: WindowRenderer, p
         r: 0, g: 0, b: 0, a: 0, aspect: aspect, base_mip: 0, levels: 1, base_layer: 0, layers: 1,
     })
     view = device_create(device, device_proc(device, c"vkCreateImageView")?, view_info)?
-    GpuImage { image: image, memory: memory, view: view }
+    GpuImage { image: image, memory: memory, view: view, allocated_bytes: requirements.size }
 }
 
 priv fn fill_atlas_staging(device: Device, staging: BufferAllocation, pixels: [u8])

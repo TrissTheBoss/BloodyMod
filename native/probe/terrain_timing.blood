@@ -30,11 +30,6 @@ priv fn timestamp_pool(mut arena: std.arena.SlabArena, window: WindowRenderer) -
 
 priv fn elapsed_terrain(mut arena: std.arena.SlabArena, window: WindowRenderer, pool: u64) -> u64
     needs { Vulkan, Timestamp, std.Unsafe } fails { DrawError } {
-    // Verified against Vulkan-Headers in layout_smoke.c for the Win64 ABI.
-    let properties = arena.alloc_bytes(824, 8)
-    let read = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceProperties"))?
-    Timestamp.properties(read, window.physical, properties)
-    let period = std.ffi.Ptr.from_raw<f32>(properties + 720).read()
     let result = arena.alloc_bytes(16, 8)
     let get = device_proc(window.device, c"vkGetQueryPoolResults")?
     check(Timestamp.results(get, window.device.handle, pool, 0, 2, 16, result, 8, 1))?
@@ -43,5 +38,5 @@ priv fn elapsed_terrain(mut arena: std.arena.SlabArena, window: WindowRenderer, 
     let end = values.read_at(1)
     let max = std.u64.MAX >> (64 - window.timestamp_bits)
     let ticks = if end >= start { end - start } else { (max - start) + end + 1 }
-    (ticks.to_f64() * period.to_f64()).to_u64()
+    (ticks.to_f64() * window.timestamp_period.to_f64()).to_u64()
 }

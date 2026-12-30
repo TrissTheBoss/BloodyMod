@@ -53,7 +53,10 @@ public final class BloodSurface implements GpuSurface {
     private final MethodHandle terrainTiming;
     private final boolean detailedTerrainTiming;
     private final MethodHandle profileCall;
+    private final MethodHandle resourceProfileCall;
+    private final MethodHandle profileGpuCall;
     private BloodFrameProfile profile;
+    private boolean profileGpuUnavailable;
     private long timingRevision;
     private long timingCandidate;
     private long timingCandidateSince;
@@ -95,6 +98,10 @@ public final class BloodSurface implements GpuSurface {
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, ADDRESS)) : null;
         profileCall = System.getenv("BLOODYMOD_FRAME_PROFILE") == null ? null : bind(exports,
             "bloodymod_frame_profile", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS));
+        resourceProfileCall = profileCall == null ? null : bind(exports, "bloodymod_frame_resources",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS));
+        profileGpuCall = profileCall == null || terrainTiming != null ? null : bind(exports, "bloodymod_terrain_draw_sample",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, ADDRESS));
     }
 
     public static GpuSurface tryOpen(Window window, Runnable stopClient) {
@@ -212,6 +219,10 @@ public final class BloodSurface implements GpuSurface {
         int status = checked((int) profileCall.invokeExact(token, profile.nativeSample), "frame profile");
         if (status != SUCCESS) {
             throw new IllegalStateException("Blood frame profile returned " + status);
+        }
+        int resourceStatus = checked((int) resourceProfileCall.invokeExact(token, profile.resources), "frame resources");
+        if (resourceStatus != SUCCESS) {
+            throw new IllegalStateException("Blood frame resources returned " + resourceStatus);
         }
     }
 
@@ -358,6 +369,17 @@ public final class BloodSurface implements GpuSurface {
                                 result.get(JAVA_LONG, 6L * Long.BYTES), true)
                             : new TerrainPassBenchmark.Workload(calls, calls, drawsOrVertices, drawsOrVertices, false);
                     }
+                }
+            }
+            if (profileGpuCall != null && !profileGpuUnavailable && profile.measuresGpu()) {
+                // This diagnostic samples streaming frames, including partially rebuilt terrain.
+                int gpuStatus = checked((int) profileGpuCall.invokeExact(token, System.nanoTime(), 1L, profile.drawSample),
+                    "profile GPU timing");
+                if (gpuStatus == 2) {
+                    profileGpuUnavailable = true;
+                    LOGGER.info("Blood GPU profile timestamps are unavailable on this queue");
+                } else if (gpuStatus != SUCCESS) {
+                    throw new IllegalStateException("Blood GPU timing returned " + gpuStatus);
                 }
             }
             int status = checked((int) present.invokeExact(token), "present");

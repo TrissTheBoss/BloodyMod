@@ -31,6 +31,9 @@ _Static_assert(offsetof(vulkan_probe_TerrainDrawSample, calls) == 24, "draw samp
 _Static_assert(offsetof(vulkan_probe_TerrainDrawSample, draws) == 32, "draw sample entries offset");
 _Static_assert(offsetof(vulkan_probe_TerrainDrawSample, vertices) == 40, "draw sample vertices offset");
 _Static_assert(offsetof(vulkan_probe_TerrainDrawSample, indices) == 48, "draw sample indices offset");
+_Static_assert(offsetof(vulkan_probe_FrameResources, resident_geometry_bytes) == 16, "resident allocated bytes offset");
+_Static_assert(offsetof(vulkan_probe_FrameResources, memory_allocations) == 32, "live allocations offset");
+_Static_assert(offsetof(vulkan_probe_FrameResources, evicted_sections) == 56, "evicted sections offset");
 
 static void check(int32_t value, int32_t expected) {
     const int32_t trap = blood_last_trap_code();
@@ -102,6 +105,12 @@ int main(void) {
     profile.slot_wait_ns = UINT64_MAX;
     check_surface(bloodymod_frame_profile(0, &profile), 3);
     assert(profile.slot_wait_ns == 0);
+    vulkan_probe_FrameResources resources = {1, 2, 3, 4, 5, 6, 7, 8};
+    check_surface(bloodymod_frame_resources(0, &resources), 3);
+    assert(resources.resident_sections == 0 && resources.retired_sections == 0
+        && resources.resident_geometry_bytes == 0 && resources.retired_geometry_bytes == 0
+        && resources.memory_allocations == 0 && resources.memory_bytes == 0
+        && resources.retained_sections == 0 && resources.evicted_sections == 0);
     vulkan_probe_TerrainTiming timing = {1, 2, 3};
     check_surface(bloodymod_terrain_timing_tagged(0, 100, 1, &timing), 3);
     assert(timing.submitted_ns == 0 && timing.revision == 0 && timing.elapsed_ns == 0);

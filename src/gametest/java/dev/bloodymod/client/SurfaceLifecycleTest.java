@@ -51,6 +51,7 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
         var world = builder.create();
         var save = world.getWorldSave();
         boolean liveTerrain = "1".equals(System.getenv("BLOODYMOD_TERRAIN"));
+        boolean denseRoute = "1".equals(System.getenv("BLOODYMOD_DENSE_TERRAIN_ROUTE"));
         try (world) {
             world.getConnection().waitForChunksRender();
             world.getServer().runCommand("gamerule minecraft:advance_time false");
@@ -60,6 +61,16 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
             world.getServer().runCommand("gamemode spectator @p");
             world.getServer().runCommand("execute positioned -14 0 14 positioned over world_surface run fill ~ ~1 ~ ~ ~5 ~ minecraft:oak_log");
             world.getServer().runCommand("execute positioned -14 0 14 positioned over world_surface run fill ~-2 ~ ~-2 ~2 ~2 ~2 minecraft:oak_leaves[persistent=true] replace air");
+            if (denseRoute) {
+                for (int x = -32; x <= 8; x += 8) {
+                    for (int z = 8; z <= 40; z += 8) {
+                        String tree = "execute positioned " + x + " 0 " + z + " positioned over world_surface run ";
+                        world.getServer().runCommand(tree + "fill ~ ~ ~ ~ ~4 ~ minecraft:oak_log");
+                        world.getServer().runCommand(tree + "fill ~-2 ~-1 ~-2 ~2 ~1 ~2 minecraft:oak_leaves[persistent=true] replace air");
+                    }
+                }
+                LOGGER.info("Added 30 woodland trees to the dense terrain route");
+            }
             world.getServer().runCommand("execute positioned 0 0 0 positioned over world_surface run tp @p ~ ~24 ~ 45 45");
             world.getConnection().waitForChunksRender();
             LOGGER.info("Fixed-seed benchmark world and camera ready");
@@ -95,8 +106,9 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
                     return true;
                 });
                 if (profiling) {
-                    context.waitFor(client -> terrainSurface(client).frameProfile().frames >= 120);
+                    context.waitFor(client -> terrainSurface(client).frameProfile().frames >= (denseRoute ? 600 : 120), 400);
                     context.runOnClient(client -> terrainSurface(client).frameProfile().phase("moving"));
+                    context.waitFor(client -> terrainSurface(client).frameProfile().frames >= 1);
                 }
                 long beforeMove = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
                 world.getServer().runCommand("tp @p 16.5 87 0.5 45 45");
@@ -109,7 +121,9 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
                 }
                 LOGGER.info("Blood retained {} resident sections after a one-section move", retained);
                 if (profiling) {
-                    for (int x : new int[] {0, 16, 0, 16, 0, 16}) {
+                    int crossings = denseRoute ? 30 : 6;
+                    for (int step = 0; step < crossings; step++) {
+                        int x = step % 2 == 0 ? 0 : 16;
                         long beforeStep = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
                         world.getServer().runCommand("tp @p " + (x + 0.5) + " 87 0.5 45 45");
                         context.waitFor(client -> client.player != null && client.player.getX() == x + 0.5
@@ -129,6 +143,7 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
             }
         }
         context.waitFor(client -> client.level == null);
+        waitForGeometryRelease(context, liveTerrain);
         try (var reopened = save.open()) {
             reopened.getConnection().waitForChunksRender();
             if (liveTerrain) {
@@ -137,6 +152,7 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
             LOGGER.info("Benchmark world reopened");
         }
         context.waitFor(client -> client.level == null);
+        waitForGeometryRelease(context, liveTerrain);
         LOGGER.info("World join, leave, and reopen completed");
     }
 
@@ -178,6 +194,13 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
             return surface;
         }
         throw new IllegalStateException("The live terrain test requires the opt-in Blood surface");
+    }
+
+    private static void waitForGeometryRelease(ClientGameTestContext context, boolean liveTerrain) {
+        if (liveTerrain && context.computeOnClient(client -> terrainSurface(client).frameProfile() != null)) {
+            context.waitFor(client -> terrainSurface(client).frameProfile().geometryReleased());
+            LOGGER.info("Blood released all section geometry after leaving the world");
+        }
     }
 
     private static void createPassFixture(ClientGameTestContext context) {

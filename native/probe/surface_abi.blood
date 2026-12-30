@@ -247,7 +247,8 @@ pub fn terrain_retain(token: u64, x: i32, y: i32, z: i32, mut retained: u32) -> 
         provide { Loader, Vulkan, Draw, Buffer } {
             let .Some(window) = std.hot.try_box_take<WindowRenderer>(token) else { return INVALID_SURFACE }
             let write = 0u64
-            for read in 0..window.sections.len() {
+            let before = window.sections.len()
+            for read in 0..before {
                 let section = window.sections[read]
                 let dx = section.origin.x.to_i64() - x.to_i64()
                 let dy = section.origin.y.to_i64() - y.to_i64()
@@ -265,6 +266,10 @@ pub fn terrain_retain(token: u64, x: i32, y: i32, z: i32, mut retained: u32) -> 
                 let _ = window.sections.pop() catch { std.NotFound { .. } => break }
             }
             retained = write.to_u32()
+            if window.profiling {
+                window.profile_retained += write
+                window.profile_evicted += before - write
+            }
             return_window(token, move window, 0)
         }
     }

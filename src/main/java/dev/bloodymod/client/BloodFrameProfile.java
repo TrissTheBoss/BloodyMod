@@ -12,11 +12,15 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 final class BloodFrameProfile implements AutoCloseable {
     private static final int NATIVE_FIELDS = 9;
+    private static final int RESOURCE_FIELDS = 8;
     private final Arena arena = Arena.ofConfined();
     final MemorySegment nativeSample = arena.allocate(NATIVE_FIELDS * 8L, 8);
+    final MemorySegment resources = arena.allocate(RESOURCE_FIELDS * 8L, 8);
+    final MemorySegment drawSample = arena.allocate(7 * 8L, 8);
     private final BufferedWriter writer;
     private long previous;
     private String phase = "unlabeled";
+    private long phaseSince;
     long frames;
     long extractNs;
     long sectionCallNs;
@@ -27,7 +31,10 @@ final class BloodFrameProfile implements AutoCloseable {
             writer = Files.newBufferedWriter(output, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
             try {
                 writer.write("phase,interval_ns,extract_ns,section_call_ns,rebuilt,mesh_ns,upload_ns,"
-                    + "acquire_ns,setup_ns,record_ns,submit_ns,idle_ns,present_ns,slot_wait_ns\n");
+                    + "acquire_ns,setup_ns,record_ns,submit_ns,idle_ns,present_ns,slot_wait_ns,"
+                    + "resident_sections,retired_sections,resident_geometry_bytes,retired_geometry_bytes,"
+                    + "memory_allocations,memory_bytes,retained_sections,evicted_sections,"
+                    + "terrain_gpu_ns,gpu_draw_calls,gpu_draw_entries,gpu_indices\n");
             } catch (IOException failure) {
                 writer.close();
                 throw failure;
@@ -40,8 +47,17 @@ final class BloodFrameProfile implements AutoCloseable {
 
     void phase(String value) {
         phase = value;
+        phaseSince = System.nanoTime();
         previous = 0;
         frames = 0;
+    }
+
+    boolean measuresGpu() {
+        return !"unlabeled".equals(phase);
+    }
+
+    boolean geometryReleased() {
+        return resources.getAtIndex(JAVA_LONG, 0) == 0 && resources.getAtIndex(JAVA_LONG, 1) == 0;
     }
 
     void record(boolean presented, long now) throws IOException {
@@ -50,6 +66,18 @@ final class BloodFrameProfile implements AutoCloseable {
                 .append(',').append(extractNs).append(',').append(sectionCallNs).append(',').append(rebuilt);
             for (int field = 0; field < NATIVE_FIELDS; field++) {
                 line.append(',').append(nativeSample.getAtIndex(JAVA_LONG, field));
+            }
+            for (int field = 0; field < RESOURCE_FIELDS; field++) {
+                line.append(',').append(resources.getAtIndex(JAVA_LONG, field));
+            }
+            long elapsedGpu = drawSample.getAtIndex(JAVA_LONG, 2);
+            if (measuresGpu() && elapsedGpu > 0 && drawSample.getAtIndex(JAVA_LONG, 0) - phaseSince >= 0) {
+                line.append(',').append(elapsedGpu)
+                    .append(',').append(drawSample.getAtIndex(JAVA_LONG, 3))
+                    .append(',').append(drawSample.getAtIndex(JAVA_LONG, 4))
+                    .append(',').append(drawSample.getAtIndex(JAVA_LONG, 6));
+            } else {
+                line.append(",,,,");
             }
             writer.write(line.append('\n').toString());
             frames++;

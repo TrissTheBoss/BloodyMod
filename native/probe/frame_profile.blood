@@ -24,3 +24,67 @@ pub fn frame_profile(token: u64, mut output: FrameProfile) -> i32 {
         0
     } ?? INVALID_SURFACE
 }
+
+@repr(C)
+@derive(Copy)
+pub struct FrameResources {
+    pub resident_sections: u64 = 0
+    pub retired_sections: u64 = 0
+    pub resident_geometry_bytes: u64 = 0
+    pub retired_geometry_bytes: u64 = 0
+    pub memory_allocations: u64 = 0
+    pub memory_bytes: u64 = 0
+    pub retained_sections: u64 = 0
+    pub evicted_sections: u64 = 0
+}
+
+priv fn count_geometry(section: ResidentSection, mut allocations: u64, mut bytes: u64) {
+    if section.opaque is .Some(buffer) {
+        allocations += 1
+        bytes += buffer.allocated_bytes
+    }
+    if section.cutout is .Some(buffer) {
+        allocations += 1
+        bytes += buffer.allocated_bytes
+    }
+}
+
+@export("bloodymod_frame_resources")
+pub fn frame_resources(token: u64, mut output: FrameResources) -> i32 {
+    output = FrameResources {}
+    std.hot.try_with_box_mut<WindowRenderer, i32>(token) { window =>
+        let allocations = 0u64
+        let resident_bytes = 0u64
+        let retired_bytes = 0u64
+        for section in window.sections { count_geometry(section, mut allocations, mut resident_bytes) }
+        for item in window.retired { count_geometry(item.section, mut allocations, mut retired_bytes) }
+        let other_bytes = 0u64
+        if window.atlas is .Some(atlas) {
+            allocations += 1
+            other_bytes += atlas.allocated_bytes
+        }
+        if window.terrain_indices is .Some(indices) {
+            allocations += 1
+            other_bytes += indices.allocated_bytes
+        }
+        for target in window.targets {
+            allocations += 1
+            other_bytes += target.depth.allocated_bytes
+        }
+        for frame in window.frames {
+            if frame.batch is .Some(batch) {
+                allocations += 1
+                other_bytes += batch.allocation.allocated_bytes
+            }
+        }
+        output = FrameResources {
+            resident_sections: window.sections.len(), retired_sections: window.retired.len(),
+            resident_geometry_bytes: resident_bytes, retired_geometry_bytes: retired_bytes,
+            memory_allocations: allocations, memory_bytes: resident_bytes + retired_bytes + other_bytes,
+            retained_sections: window.profile_retained, evicted_sections: window.profile_evicted,
+        }
+        window.profile_retained = 0
+        window.profile_evicted = 0
+        0
+    } ?? INVALID_SURFACE
+}

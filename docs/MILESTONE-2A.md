@@ -85,7 +85,7 @@ Counts were constant across three trials per renderer. With the counters active,
 
 The locked native Blood build, tests, check and lint completed with advisory lint findings. The regenerated Win64 ABI smoke test passed. The Fabric lifecycle suite passed with Khronos Vulkan validation, including a resize from 854 × 480 to 1064 × 660 with resident terrain, an in-world reload, a block update, a one-section move retaining 100 entries, a dimension switch, reopening the world and shutdown. The run logged no Vulkan validation errors.
 
-The milestone still needs broader scene and resource-counter captures. The diagnostic runs establish a before/after baseline for this route. A matched whole-frame comparison against vanilla remains pending.
+Dense woodland timing and resource counters are covered below. The milestone still needs captures across more scene types and render distances, the remaining Vulkan dispatch caching, and a matched whole-frame comparison against vanilla.
 
 ## Indexed and batched terrain draws
 
@@ -112,3 +112,26 @@ The Fabric lifecycle suite passed in both modes with Khronos Vulkan synchronizat
 The direct and batched Blood window captures of the fixed fixture were byte-identical. `native/build.ps1` passed native tests, check, lint with advisory findings, and both native builds on Blood 0.0.26 (`2be6ca2d`, store vintage `33f2e756`). The updated Win64 C ABI smoke test, Vulkan header layout checks and the standalone indexed Vulkan probe also passed.
 
 Separate lifecycle captures with validation disabled compared CPU command recording on the stationary and moving routes. During movement, both runs rebuilt 253 sections. Batching reduced median recording time from 0.077 to 0.050 ms while stationary and from 0.092 to 0.049 ms while moving. Present-to-present medians were 8.38 and 8.62 ms while stationary, and 10.59 and 10.05 ms while moving, for direct and batched respectively. Each mode ran once. The capture measures command-recording savings, and repeated route runs are needed to establish an overall frame-time gain.
+
+## Dense woodland and resource capture
+
+Set `BLOODYMOD_DENSE_TERRAIN_ROUTE=1` and `BLOODYMOD_FRAME_PROFILE` to a new CSV path. Run `gradlew.bat runClientGameTest --offline --no-daemon` with the terrain DLL and shader compiler configured. The test adds 30 trees to the normal seed-2604 world, holds the camera for at least 600 captured frames, then alternates 31 one-section crossings. Each crossing waits for the destination terrain revision to become ready. Use `BLOODYMOD_TERRAIN_DRAWS=direct` or `batched` and keep validation disabled for measurement. This comparison uses the same Blood renderer coverage and the same Minecraft off-screen work in both modes.
+
+`bloodymod_frame_resources` takes the render-thread surface token and writes to an exclusive, 8-byte-aligned, 64-byte `FrameResources` record. Its eight unsigned 64-bit fields hold resident and retired section counts, resident and retired geometry allocation bytes, total live memory allocation count and bytes, and per-read retained and evicted section counts from region shifts. It returns 0 on success and 3 for an invalid token and clears the output on failure. Check the Blood trap immediately on the same thread. Memory totals include owned terrain, index, atlas, depth and indirect command allocations at the snapshot. They exclude driver-managed swapchain images, Minecraft's device and temporary allocations already freed before the read.
+
+The CSV uses a completed timestamp from the same benchmark phase for its GPU timing and draw fields. GPU samples arrive asynchronously. Movement samples include frames that draw partially rebuilt terrain. The CPU interval covers the instrumented client frame. The resource fields describe the current capture frame, including memory awaiting a submission fence. Vulkan's timestamp period is now read once when opening the device.
+
+The RX 6800 XT runs used direct, batched, batched, then direct order. The table shows the range of the two trials per mode. All timings are in milliseconds.
+
+| Phase and mode | Frames per run | Frame median | Frame p95 | Frame p99 | CPU recording median | Terrain GPU median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stationary, direct | 603–605 | 8.42–8.45 | 11.07–14.13 | 13.33–18.81 | 0.070–0.098 | 0.034 |
+| Stationary, batched | 601–605 | 8.34–8.48 | 11.03–15.51 | 13.76–19.05 | 0.046–0.055 | 0.034–0.035 |
+| Moving, direct | 494–509 | 8.69–9.01 | 17.96–18.89 | 21.38–25.40 | 0.072–0.097 | 0.027–0.028 |
+| Moving, batched | 491–533 | 8.88–9.00 | 17.89–18.81 | 27.15–29.86 | 0.048–0.055 | 0.027–0.029 |
+
+Both modes reached 90 logical draws per frame. Batching grouped those draws into two calls and reduced CPU recording time in both pairs. Peak index counts varied by under 1% across runs, and movement rebuilt 787–825 sections. The overall frame-time ranges overlap, so direct indexed remains the default. The moving-frame medians for host snapshot extraction and GPU upload were 1.67–2.11 ms and 1.05–1.37 ms, respectively. Native meshing was 0.16–0.29 ms. These are separate stage medians.
+
+Each run retained 3,100 section entries and evicted 775 across 31 crossings. The area reached 125 resident sections, 11.82 MiB of resident geometry, and 2.61 MiB of retired geometry at their respective peaks. Total measured live allocations peaked at 199 and 33.54 MiB. Both world exits per run returned resident and retired section geometry to zero. At the final exit, direct returned to five allocations and 20.69 MiB, and batched returned to seven allocations and 20.74 MiB. The two additional allocations hold the frame slots' indirect draw tables and commands.
+
+The locked native build, native tests, check, lint with advisory findings and the regenerated Win64 ABI smoke test passed. A separate lifecycle run with Vulkan synchronization validation passed four resize, minimize and restore cycles, movement, reload, dimension switching, two geometry-release checks and shutdown.
