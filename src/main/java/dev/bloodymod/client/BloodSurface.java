@@ -51,6 +51,7 @@ public final class BloodSurface implements GpuSurface {
     private final MethodHandle retainTerrain;
     private final MethodHandle terrainLimits;
     private final MethodHandle terrainTiming;
+    private final boolean detailedTerrainTiming;
     private final MethodHandle profileCall;
     private BloodFrameProfile profile;
     private long timingRevision;
@@ -88,7 +89,9 @@ public final class BloodSurface implements GpuSurface {
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         terrainLimits = "1".equals(System.getenv("BLOODYMOD_TERRAIN")) ? bind(exports, "bloodymod_terrain_limits",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS)) : null;
-        terrainTiming = TerrainPassBenchmark.bloodEnabled() ? bind(exports, "bloodymod_terrain_workload",
+        detailedTerrainTiming = TerrainPassBenchmark.bloodEnabled() && exports.find("bloodymod_terrain_draw_sample").isPresent();
+        terrainTiming = TerrainPassBenchmark.bloodEnabled() ? bind(exports,
+            detailedTerrainTiming ? "bloodymod_terrain_draw_sample" : "bloodymod_terrain_workload",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, ADDRESS)) : null;
         profileCall = System.getenv("BLOODYMOD_FRAME_PROFILE") == null ? null : bind(exports,
             "bloodymod_frame_profile", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS));
@@ -289,7 +292,11 @@ public final class BloodSurface implements GpuSurface {
         }
         int status = checked((int) resize.invokeExact(token, desired.width(), desired.height()), "resize");
         if (status == RECONFIGURE) {
-            throw new SurfaceException("Blood surface has zero framebuffer extent");
+            if (timingRevision != 0) {
+                TerrainPassBenchmark.invalidate("the surface became temporarily unavailable");
+            }
+            suboptimal = true;
+            throw new SurfaceException("Blood swapchain needs reconfiguration");
         }
         if (status != SUCCESS) {
             throw new IllegalStateException("Blood surface resize returned " + status);
@@ -335,7 +342,7 @@ public final class BloodSurface implements GpuSurface {
                     }
                 }
                 try (var scratch = Arena.ofConfined()) {
-                    var result = scratch.allocate(5L * Long.BYTES, Long.BYTES);
+                    var result = scratch.allocate((detailedTerrainTiming ? 7L : 5L) * Long.BYTES, Long.BYTES);
                     int timingStatus = checked((int) terrainTiming.invokeExact(token, System.nanoTime(), revision, result),
                         "terrain timing");
                     if (timingStatus != SUCCESS) {
@@ -344,8 +351,12 @@ public final class BloodSurface implements GpuSurface {
                     if (result.get(JAVA_LONG, Long.BYTES) == revision) {
                         submittedNs = result.get(JAVA_LONG, 0);
                         elapsedNs = result.get(JAVA_LONG, 2L * Long.BYTES);
-                        long draws = result.get(JAVA_LONG, 3L * Long.BYTES);
-                        workload = new TerrainPassBenchmark.Workload(draws, draws, result.get(JAVA_LONG, 4L * Long.BYTES));
+                        long calls = result.get(JAVA_LONG, 3L * Long.BYTES);
+                        long drawsOrVertices = result.get(JAVA_LONG, 4L * Long.BYTES);
+                        workload = detailedTerrainTiming
+                            ? new TerrainPassBenchmark.Workload(calls, drawsOrVertices, result.get(JAVA_LONG, 5L * Long.BYTES),
+                                result.get(JAVA_LONG, 6L * Long.BYTES), true)
+                            : new TerrainPassBenchmark.Workload(calls, calls, drawsOrVertices, drawsOrVertices, false);
                     }
                 }
             }

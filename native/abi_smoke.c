@@ -24,6 +24,13 @@ _Static_assert(offsetof(vulkan_probe_TerrainWorkload, revision) == 8, "workload 
 _Static_assert(offsetof(vulkan_probe_TerrainWorkload, elapsed_ns) == 16, "workload elapsed offset");
 _Static_assert(offsetof(vulkan_probe_TerrainWorkload, draws) == 24, "workload draws offset");
 _Static_assert(offsetof(vulkan_probe_TerrainWorkload, vertices) == 32, "workload vertices offset");
+_Static_assert(offsetof(vulkan_probe_TerrainDrawSample, submitted_ns) == 0, "draw sample submission offset");
+_Static_assert(offsetof(vulkan_probe_TerrainDrawSample, revision) == 8, "draw sample revision offset");
+_Static_assert(offsetof(vulkan_probe_TerrainDrawSample, elapsed_ns) == 16, "draw sample elapsed offset");
+_Static_assert(offsetof(vulkan_probe_TerrainDrawSample, calls) == 24, "draw sample calls offset");
+_Static_assert(offsetof(vulkan_probe_TerrainDrawSample, draws) == 32, "draw sample entries offset");
+_Static_assert(offsetof(vulkan_probe_TerrainDrawSample, vertices) == 40, "draw sample vertices offset");
+_Static_assert(offsetof(vulkan_probe_TerrainDrawSample, indices) == 48, "draw sample indices offset");
 
 static void check(int32_t value, int32_t expected) {
     const int32_t trap = blood_last_trap_code();
@@ -102,6 +109,10 @@ int main(void) {
     check_surface(bloodymod_terrain_workload(0, 100, 1, &workload), 3);
     assert(workload.submitted_ns == 0 && workload.revision == 0 && workload.elapsed_ns == 0
         && workload.draws == 0 && workload.vertices == 0);
+    vulkan_probe_TerrainDrawSample sample = {1, 2, 3, 4, 5, 6, 7};
+    check_surface(bloodymod_terrain_draw_sample(0, 100, 1, &sample), 3);
+    assert(sample.submitted_ns == 0 && sample.revision == 0 && sample.elapsed_ns == 0
+        && sample.calls == 0 && sample.draws == 0 && sample.vertices == 0 && sample.indices == 0);
     bloody_surface_thread_leave();
     return 0;
 }

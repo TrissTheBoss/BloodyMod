@@ -1,14 +1,17 @@
 namespace vulkan_probe
 
 priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRenderer) -> i32
-    needs { Vulkan, Wsi, Draw, Buffer, Descriptor, Timestamp, std.Unsafe } fails { DrawError } {
-    window.timing_result = TerrainWorkload {}
+    needs { Vulkan, Wsi, Draw, Buffer, Batch, Descriptor, Timestamp, std.Unsafe } fails { DrawError } {
+    window.timing_result = TerrainDrawSample {}
     let request = window.timing_request
     window.timing_request = EMPTY_TERRAIN_TIMING
     let device = window.device
     let slot = window.frame_index
     if request.revision != 0 && window.frames[slot].query == 0 {
         window.frames[slot].query = timestamp_pool(mut arena, window)?
+    }
+    if window.terrain_batched && window.terrain_pipeline != 0 && window.frames[slot].batch.is_none() {
+        window.frames[slot].batch = .Some(create_terrain_batch(mut arena, window)?)
     }
     let frame = window.frames[slot]
     let start = if window.profiling { std.perf.now_ns() } else { 0 }
@@ -37,7 +40,7 @@ priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRendere
     let ready = copy_to_arena(mut arena, frame.acquire)
     let finished = copy_to_arena(mut arena, target.finished)
     let stages = copy_to_arena(mut arena, 65536u32)
-    let workload = TerrainWorkload { submitted_ns: request.submitted_ns, revision: request.revision }
+    let workload = TerrainDrawSample { submitted_ns: request.submitted_ns, revision: request.revision }
     record_frame(mut arena, mut window, frame, target.framebuffer, mut workload)?
     let buffers = copy_to_arena(mut arena, frame.command)
     let submit_info = copy_to_arena(mut arena, SubmitInfo {
@@ -70,8 +73,8 @@ priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRendere
     if acquired == SUBOPTIMAL { return RETRY_SURFACE }
     0
 }
-priv fn record_frame(mut arena: std.arena.SlabArena, mut window: WindowRenderer, frame: FrameSlot, framebuffer: u64, mut workload: TerrainWorkload)
-    needs { Vulkan, Draw, Buffer, Descriptor, Timestamp, std.Unsafe } fails { DrawError } {
+priv fn record_frame(mut arena: std.arena.SlabArena, mut window: WindowRenderer, frame: FrameSlot, framebuffer: u64, mut workload: TerrainDrawSample)
+    needs { Vulkan, Draw, Buffer, Batch, Descriptor, Timestamp, std.Unsafe } fails { DrawError } {
     let device = window.device
     let setup_start = if window.profiling { std.perf.now_ns() } else { 0 }
     let command = frame.command
@@ -91,7 +94,7 @@ priv fn record_frame(mut arena: std.arena.SlabArena, mut window: WindowRenderer,
     if pool == 0 { workload.revision = 0 }
     let record_start = if window.profiling { std.perf.now_ns() } else { 0 }
     if terrain {
-        record_terrain(mut arena, window, command, move pass_info, pool, mut workload)?
+        record_terrain(mut arena, window, command, move pass_info, pool, frame.batch, mut workload)?
     } else {
         record_triangle(mut arena, device, command, move pass_info, window.pipeline, .None)?
     }
@@ -102,8 +105,8 @@ priv fn record_frame(mut arena: std.arena.SlabArena, mut window: WindowRenderer,
 }
 
 priv fn record_terrain(mut arena: std.arena.SlabArena, window: WindowRenderer, command: u64, move render: RenderPassBeginInfo, pool: u64,
-    mut workload: TerrainWorkload)
-    needs { Vulkan, Draw, Buffer, Descriptor, Timestamp, std.Unsafe } fails { DrawError } {
+    batch: Option<TerrainBatch>, mut workload: TerrainDrawSample)
+    needs { Vulkan, Draw, Buffer, Batch, Descriptor, Timestamp, std.Unsafe } fails { DrawError } {
     let begin_info = copy_to_arena(mut arena, CommandBeginInfo {
         structure_type: 42, next: 0, flags: 1, inheritance: 0,
     })
@@ -120,7 +123,7 @@ priv fn record_terrain(mut arena: std.arena.SlabArena, window: WindowRenderer, c
     }
     Draw.begin_pass(begin_pass, command, pass_info, 0)
     if pool != 0 { Timestamp.write(timestamp, command, 65536, pool, 0) }
-    draw_resident(mut arena, window, command, mut workload)?
+    draw_resident(mut arena, window, command, batch, mut workload)?
     if pool != 0 { Timestamp.write(timestamp, command, 65536, pool, 1) }
     Draw.end_pass(end_pass, command)
     check(Draw.end(end, command))?
@@ -184,7 +187,8 @@ priv struct FrameSlot {
     priv command: u64
     priv query: u64
     priv serial: u64
-    priv workload: TerrainWorkload
+    priv workload: TerrainDrawSample
+    priv batch: Option<TerrainBatch>
 }
 
 @repr(C)
@@ -220,5 +224,5 @@ priv fn build_frame_command(mut arena: std.arena.SlabArena, window: WindowRender
     errdefer drop_device_object(device, c"vkDestroyFence", fence)
     let acquire = create_frame_semaphore(mut arena, device)?
     FrameSlot { fence: fence, acquire: acquire, pool: pool, command: command, query: 0, serial: 0,
-        workload: TerrainWorkload {} }
+        workload: TerrainDrawSample {}, batch: .None }
 }

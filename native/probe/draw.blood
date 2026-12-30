@@ -12,6 +12,7 @@ priv enum DrawError {
     FailedCall
     NoGraphicsQueue
     InvalidShader
+    SurfaceUnavailable
 }
 
 priv struct ColorTarget {
@@ -48,6 +49,7 @@ priv extern service Draw {
     @indirect fn begin_pass(address: u64, command: u64, info: u64, contents: u32)
     @indirect fn bind(address: u64, command: u64, bind_point: u32, pipeline: u64)
     @indirect fn draw(address: u64, command: u64, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32)
+    @indirect fn draw_indexed(address: u64, command: u64, indices: u32, instances: u32, first_index: u32, vertex_offset: i32, first_instance: u32)
     @indirect fn end_pass(address: u64, command: u64)
     @indirect fn end(address: u64, command: u64) -> i32
     @indirect fn submit(address: u64, queue: u64, count: u32, info: u64, fence: u64) -> i32
@@ -86,7 +88,7 @@ priv fn choose_queue(mut arena: std.arena.SlabArena, physical: u64, query: u64, 
 }
 
 priv fn draw_probe(mut arena: std.arena.SlabArena, resolver: u64, instance: u64, enumerate: u64, count: u32, shader_path: str)
-    needs { Loader, Vulkan, Shaderc, Draw, Wsi, Buffer, std.Unsafe, std.mem.Arena, std.sys.Stdio } fails { DrawError } {
+    needs { Loader, Vulkan, Shaderc, Draw, Wsi, Buffer, Batch, std.Unsafe, std.mem.Arena, std.sys.Stdio } fails { DrawError } {
     if count > 32 { fail .FailedCall }
     let actual_count = count
     let list = arena.alloc_bytes(count.to_u64() * 8, 8)
@@ -121,12 +123,15 @@ priv fn draw_probe(mut arena: std.arena.SlabArena, resolver: u64, instance: u64,
     defer Draw.destroy(shader_destroy, handle, fragment, 0)
     let mesh = terrain_probe_mesh()?
     let properties = required(Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceMemoryProperties"))?
-    let buffer = upload_terrain(mut arena, device, physical, properties, mesh.opaque)?
+    let buffer = upload_terrain(mut arena, device, physical, properties, mesh.opaque, false)?
     defer destroy_terrain_buffer(device, buffer)
-    submit_terrain(mut arena, device, family, queue, vertex, buffer)?
+    let indices = create_quad_indices(mut arena, device, physical, properties, 1)?
+    defer destroy_buffer(device, indices)
+    submit_terrain(mut arena, device, family, queue, vertex, buffer, indices.buffer)?
 }
 
-priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64, layout: u64, shader: u64, target: Option<ColorTarget>, terrain_input: bool) -> u64
+priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64, layout: u64, shader: u64, target: Option<ColorTarget>,
+    terrain: bool, batched: bool) -> u64
     needs { Vulkan, Draw, std.Unsafe } fails { DrawError } {
     let stages = arena.alloc_bytes(2 * std.mem.size_of<ShaderStage>(), std.mem.align_of<ShaderStage>())
     let stage_list = std.ffi.MutPtr.from_raw<ShaderStage>(stages)
@@ -134,7 +139,7 @@ priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64,
         structure_type: 18, next: 0, flags: 0, stage: 1, module: shader,
         name: std.ffi.CStr.as_ptr(c"main"), specialization: 0,
     })
-    let input = if terrain_input {
+    let input = if terrain && !batched {
         let binding = copy_to_arena(mut arena, VertexBinding {
             binding: 0, stride: std.mem.size_of<TerrainVertex>().to_u32(), input_rate: 0,
         })
@@ -194,7 +199,7 @@ priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64,
         let stencil = StencilState {
             fail_op: 0, pass_op: 0, depth_fail_op: 0, compare_op: 0, compare_mask: 0, write_mask: 0, reference: 0,
         }
-        let enabled = if terrain_input { 1u32 } else { 0u32 }
+        let enabled = if terrain { 1u32 } else { 0u32 }
         depth = copy_to_arena(mut arena, DepthStencil {
             structure_type: 25, next: 0, flags: 0, depth_test: enabled, depth_write: enabled,
             compare_op: 4, depth_bounds: 0, stencil_test: 0, front: stencil, back: stencil,
@@ -204,7 +209,7 @@ priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64,
     let rasterization = copy_to_arena(mut arena, Rasterization {
         structure_type: 23, next: 0, flags: 0, depth_clamp: 0, discard: 2 - stage_count,
         // The terrain shader flips clip-space Y before rasterization.
-        polygon_mode: 0, cull_mode: if terrain_input { 2 } else { 0 }, front_face: 0, depth_bias: 0,
+        polygon_mode: 0, cull_mode: if terrain { 2 } else { 0 }, front_face: 0, depth_bias: 0,
         bias_constant: 0.0, bias_clamp: 0.0, bias_slope: 0.0, line_width: 1.0,
     })
     let info = copy_to_arena(mut arena, GraphicsPipelineInfo {
@@ -219,7 +224,7 @@ priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64,
     required(pipeline)?
 }
 
-priv fn submit_terrain(mut arena: std.arena.SlabArena, device: Device, family: u32, queue: u64, shader: u64, buffer: TerrainBuffer)
+priv fn submit_terrain(mut arena: std.arena.SlabArena, device: Device, family: u32, queue: u64, shader: u64, buffer: TerrainBuffer, indices: u64)
     needs { Vulkan, Draw, Buffer, std.Unsafe, std.sys.Stdio } fails { DrawError } {
     let subpass = copy_to_arena(mut arena, Subpass {
         flags: 0, bind_point: 0, input_count: 0, inputs: 0, color_count: 0, colors: 0,
@@ -248,7 +253,7 @@ priv fn submit_terrain(mut arena: std.arena.SlabArena, device: Device, family: u
     let layout = device_create(device, device_proc(device, c"vkCreatePipelineLayout")?, layout_info)?
     defer Draw.destroy(destroy_layout, device.handle, layout, 0)
     let destroy_pipeline = device_proc(device, c"vkDestroyPipeline")?
-    let pipeline = make_pipeline(mut arena, device, pass, layout, shader, .None, true)?
+    let pipeline = make_pipeline(mut arena, device, pass, layout, shader, .None, true, false)?
     defer Draw.destroy(destroy_pipeline, device.handle, pipeline, 0)
 
     let pool_info = copy_to_arena(mut arena, CommandPoolInfo {
@@ -266,7 +271,7 @@ priv fn submit_terrain(mut arena: std.arena.SlabArena, device: Device, family: u
     record_triangle(mut arena, device, command, RenderPassBeginInfo {
         structure_type: 43, next: 0, pass: pass, framebuffer: framebuffer, x: 0, y: 0,
         width: 1, height: 1, clear_count: 0, clear_values: 0,
-    }, pipeline, .Some(buffer))?
+    }, pipeline, .Some((buffer, indices)))?
 
     let buffers = copy_to_arena(mut arena, move command)
     let info = copy_to_arena(mut arena, SubmitInfo {
@@ -277,10 +282,10 @@ priv fn submit_terrain(mut arena: std.arena.SlabArena, device: Device, family: u
     let idle = device_proc(device, c"vkQueueWaitIdle")?
     check(Draw.submit(submit, queue, 1, info, 0))?
     check(Draw.wait_idle(idle, queue))?
-    std.sys.Stdio.eprintln("Vulkan draw from Blood terrain vertex buffer completed (rasterizer discard)")
+    std.sys.Stdio.eprintln("Vulkan indexed draw from Blood terrain vertex buffer completed (rasterizer discard)")
 }
 
-priv fn record_triangle(mut arena: std.arena.SlabArena, device: Device, command: u64, move render: RenderPassBeginInfo, pipeline: u64, terrain: Option<TerrainBuffer>)
+priv fn record_triangle(mut arena: std.arena.SlabArena, device: Device, command: u64, move render: RenderPassBeginInfo, pipeline: u64, terrain: Option<(TerrainBuffer, u64)>)
     needs { Vulkan, Draw, Buffer, std.Unsafe } fails { DrawError } {
     let begin_info = copy_to_arena(mut arena, CommandBeginInfo {
         structure_type: 42, next: 0, flags: 1, inheritance: 0,
@@ -295,13 +300,14 @@ priv fn record_triangle(mut arena: std.arena.SlabArena, device: Device, command:
     check(Draw.begin(begin, command, begin_info))?
     Draw.begin_pass(begin_pass, command, pass_info, 0)
     Draw.bind(bind, command, 0, pipeline)
-    if terrain is .Some(geometry) {
+    if terrain is .Some((geometry, indices)) {
         let bind_vertices = device_proc(device, c"vkCmdBindVertexBuffers")?
         let buffer = geometry.buffer
         let buffers = copy_to_arena(mut arena, move buffer)
         let offsets = copy_to_arena(mut arena, 0u64)
         Buffer.bind_vertices(bind_vertices, command, 0, 1, buffers, offsets)
-        Draw.draw(draw, command, geometry.vertices, 1, 0, 0)
+        Buffer.bind_indices(device_proc(device, c"vkCmdBindIndexBuffer")?, command, indices, 0, INDEX_TYPE_UINT32)
+        Draw.draw_indexed(device_proc(device, c"vkCmdDrawIndexed")?, command, geometry.vertices / 4 * 6, 1, 0, 0, 0)
     } else {
         Draw.draw(draw, command, 3, 1, 0, 0)
     }

@@ -58,6 +58,48 @@ void main() {
 }
 """
 
+priv const TERRAIN_BATCH_VERTEX: str = """
+#version 450
+#extension GL_EXT_buffer_reference : require
+struct Vertex {
+    float x; float y; float z; float u; float v;
+    uint packedTint; uint packedLight;
+};
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Vertices { Vertex data[]; };
+struct DrawData { mat4 modelClip; Vertices vertices; };
+layout(buffer_reference, std430) readonly buffer Draws { DrawData data[]; };
+layout(push_constant) uniform DrawState { uint cutout; Draws table; } drawState;
+layout(location = 0) out vec2 texCoord;
+layout(location = 1) out vec3 tint;
+void main() {
+    DrawData draw = drawState.table.data[gl_InstanceIndex];
+    Vertex vertex = draw.vertices.data[gl_VertexIndex];
+    gl_Position = draw.modelClip * vec4(vertex.x, vertex.y, vertex.z, 1.0);
+    gl_Position.y = -gl_Position.y;
+    texCoord = vec2(vertex.u, vertex.v);
+    uint packedTint = vertex.packedTint;
+    uint packedLight = vertex.packedLight;
+    vec3 srgb = vec3((packedTint >> 16) & 255u, (packedTint >> 8) & 255u, packedTint & 255u) / 255.0;
+    vec3 linear = mix(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), srgb));
+    float light = float(max((packedLight >> 4) & 15u, packedLight & 15u)) / 15.0;
+    tint = linear * mix(0.12, 1.0, light * light);
+}
+"""
+
+priv const TERRAIN_BATCH_FRAGMENT: str = """
+#version 450
+layout(set = 0, binding = 0) uniform sampler2D blockAtlas;
+layout(push_constant) uniform DrawState { uint cutout; } drawState;
+layout(location = 0) in vec2 texCoord;
+layout(location = 1) in vec3 tint;
+layout(location = 0) out vec4 color;
+void main() {
+    vec4 texel = texture(blockAtlas, texCoord);
+    if (drawState.cutout != 0u && texel.a < 0.5) discard;
+    color = vec4(texel.rgb * tint, 1.0);
+}
+"""
+
 priv extern service Shaderc {
     @indirect fn initialize(address: u64) -> u64
     @indirect fn release(address: u64, object: u64)

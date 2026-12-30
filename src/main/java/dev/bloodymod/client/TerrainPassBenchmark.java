@@ -46,8 +46,10 @@ public final class TerrainPassBenchmark {
     private static LongSummaryStatistics drawCalls = new LongSummaryStatistics();
     private static LongSummaryStatistics logicalDraws = new LongSummaryStatistics();
     private static LongSummaryStatistics inputElements = new LongSummaryStatistics();
+    private static LongSummaryStatistics vertexRecords = new LongSummaryStatistics();
+    private static boolean indexedDraws;
 
-    record Workload(long drawCalls, long logicalDraws, long inputElements) {}
+    record Workload(long drawCalls, long logicalDraws, long vertexRecords, long inputElements, boolean indexed) {}
 
     private record Fixture(ClientLevel level, BlockStateModelSet models, Vec3 position,
             Matrix4f rotation, Matrix4f projection, List<?> settings) {}
@@ -103,7 +105,8 @@ public final class TerrainPassBenchmark {
             if (FIXED_FIXTURE && recordedDraws != preparedDraws) {
                 invalidate("vanilla terrain draw counts disagreed between preparation and recording");
             }
-            vanillaWorkload[recording] = FIXED_FIXTURE ? new Workload(recordedCalls, recordedDraws, preparedIndices) : null;
+            vanillaWorkload[recording] = FIXED_FIXTURE
+                ? new Workload(recordedCalls, recordedDraws, preparedIndices / 6 * 4, preparedIndices, true) : null;
             pass.writeTimestamp(vanillaQueries, recording * 2 + 1);
             pending++;
             recording = -1;
@@ -156,6 +159,8 @@ public final class TerrainPassBenchmark {
                 drawCalls.accept(workload.drawCalls());
                 logicalDraws.accept(workload.logicalDraws());
                 inputElements.accept(workload.inputElements());
+                vertexRecords.accept(workload.vertexRecords());
+                indexedDraws = workload.indexed();
             }
         }
         if (elapsed >= WARMUP_NS + SAMPLE_NS) {
@@ -167,13 +172,15 @@ public final class TerrainPassBenchmark {
             LOGGER.info("{} terrain GPU trial {} samples={} median_ns={} p95_ns={} p99_ns={}", MODE, ++trial,
                 samples.size(), percentile(0.50), percentile(0.95), percentile(0.99));
             if (drawCalls.getCount() != 0) {
-                LOGGER.info("{} terrain workload trial {} calls={}..{} draws={}..{} {}={}..{} triangles={}..{}",
+                LOGGER.info("{} terrain workload trial {} calls={}..{} draws={}..{} vertex_records={}..{} {}={}..{} triangles={}..{}",
                     MODE, trial, drawCalls.getMin(), drawCalls.getMax(), logicalDraws.getMin(), logicalDraws.getMax(),
-                    "vanilla".equals(MODE) ? "indices" : "vertices", inputElements.getMin(), inputElements.getMax(),
+                    vertexRecords.getMin(), vertexRecords.getMax(), indexedDraws ? "indices" : "vertices",
+                    inputElements.getMin(), inputElements.getMax(),
                     inputElements.getMin() / 3, inputElements.getMax() / 3);
                 drawCalls = new LongSummaryStatistics();
                 logicalDraws = new LongSummaryStatistics();
                 inputElements = new LongSummaryStatistics();
+                vertexRecords = new LongSummaryStatistics();
             }
             samples.clear();
             started = submittedNs;

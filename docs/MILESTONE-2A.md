@@ -85,4 +85,30 @@ Counts were constant across three trials per renderer. With the counters active,
 
 The locked native Blood build, tests, check and lint completed with advisory lint findings. The regenerated Win64 ABI smoke test passed. The Fabric lifecycle suite passed with Khronos Vulkan validation, including a resize from 854 × 480 to 1064 × 660 with resident terrain, an in-world reload, a block update, a one-section move retaining 100 entries, a dimension switch, reopening the world and shutdown. The run logged no Vulkan validation errors.
 
-The milestone still needs broader scene and resource-counter captures and repeated resize and minimize coverage. The diagnostic runs establish a before/after baseline for this route. A matched whole-frame comparison against vanilla remains pending.
+The milestone still needs broader scene and resource-counter captures. The diagnostic runs establish a before/after baseline for this route. A matched whole-frame comparison against vanilla remains pending.
+
+## Indexed and batched terrain draws
+
+Blood now stores four records per emitted quad. A single immutable 32-bit index buffer addresses all 65,536 quads allowed in one section layer. Each six-index group preserves the former triangle order. The buffer survives atlas reloads and swapchain rebuilds and is freed after the graphics queue drains. The standalone probe also records an indexed draw. The older section probe still reports equivalent expanded triangle-list counts.
+
+`bloodymod_terrain_draw_sample` takes the render-thread token, monotonic frame timestamp and ready revision. It borrows an exclusive, 8-byte-aligned, 56-byte result. Its seven unsigned 64-bit fields hold the frame timestamp, terrain revision, GPU elapsed nanoseconds, API draw calls, logical draw entries, vertex records and index elements. It writes zeros when no result is ready or the token is invalid. The timing statuses remain 0 for success, 2 for unavailable timestamps and 3 for an invalid token. Check the Blood trap immediately on the same thread. The legacy workload record retains the equivalent expanded vertex count.
+
+The batch path keeps the same section geometry and frustum test. It writes the visible draws into two indirect groups, one per terrain layer. Each frame slot owns its mapped command and transform buffer. A slot is rewritten after its submission fence completes. Geometry stays in each section's own allocation, with its GPU address retired under the existing submission lifetime rule. Batching uses Vulkan 1.2 buffer device addresses, multi-draw indirect, indirect first instances and a sufficient per-call draw limit. Direct indexed terrain works without those features.
+
+The direct indexed and unindexed controls used the same Java build and fixture with different native DLLs. Both submitted 24 draws and 28,532 triangles. The indexed version reduced submitted vertex records from 85,596 to 57,064. The medians were 0.02236–0.02280 ms indexed and 0.02192–0.02232 ms unindexed. Both showed occasional slow frames that produced p95 values near 0.088 ms. The same-session control shows that indexing alone did not cause the change from the earlier 0.0878 ms median.
+
+The batch comparison used the same DLL in both Blood modes and the same launcher and fixture for vanilla. Three trials per mode submitted 24 draw entries, 85,596 indices and 28,532 triangles per sampled frame.
+
+| Renderer | Vulkan draw calls | Median terrain GPU range (ms) | p95 range (ms) |
+| --- | ---: | ---: | ---: |
+| Vanilla | 2 | 0.06152 | 0.07852–0.09216 |
+| Blood direct indexed | 24 | 0.02208–0.02224 | 0.02348–0.02364 |
+| Blood batched indexed | 2 | 0.02360–0.02376 | 0.02452–0.08712 |
+
+Blood defaults to direct indexed on this evidence. Set `BLOODYMOD_TERRAIN_DRAWS=batched` to test indirect batching. Its draw-call count matches vanilla on this fixture, and its median GPU duration was about 1.5 microseconds higher than direct indexed. This comparison covers the terrain draws on the small fixture. The engine still runs off-screen Minecraft rendering in Blood mode, and whole-frame performance and the timing variability require separate measurements.
+
+The Fabric lifecycle suite passed in both modes with Khronos Vulkan synchronization validation. It exercised four resize, minimize and restore cycles per renderer, resource reload, a block edit, seven section crossings, dimension changes, reopening and shutdown. A zero-sized native surface is handled as temporarily unavailable during window transitions and retried after the surface returns.
+
+The direct and batched Blood window captures of the fixed fixture were byte-identical. `native/build.ps1` passed native tests, check, lint with advisory findings, and both native builds on Blood 0.0.26 (`2be6ca2d`, store vintage `33f2e756`). The updated Win64 C ABI smoke test, Vulkan header layout checks and the standalone indexed Vulkan probe also passed.
+
+Separate lifecycle captures with validation disabled compared CPU command recording on the stationary and moving routes. During movement, both runs rebuilt 253 sections. Batching reduced median recording time from 0.077 to 0.050 ms while stationary and from 0.092 to 0.049 ms while moving. Present-to-present medians were 8.38 and 8.62 ms while stationary, and 10.59 and 10.05 ms while moving, for direct and batched respectively. Each mode ran once. The capture measures command-recording savings, and repeated route runs are needed to establish an overall frame-time gain.

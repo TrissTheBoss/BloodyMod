@@ -5,6 +5,7 @@ priv const HALO_EDGE: u64 = 18
 priv const HALO_PLANE: u64 = 324
 priv const HALO_CELLS: u64 = 5832
 priv const MAX_SECTION_QUADS: u64 = 65536
+priv const QUAD_INDICES: [u32; 6] = [0, 1, 2, 2, 3, 0]
 
 @repr(C)
 @derive(Copy)
@@ -68,8 +69,9 @@ pub fn terrain_probe(cells: [TerrainCell], quads: [TerrainQuad], mut counts: Ter
     counts.cutout_vertices = 0
     match try build_section(cells, quads) {
         .Ok(mesh) => {
-            counts.opaque_vertices = mesh.opaque.len().to_u32()
-            counts.cutout_vertices = mesh.cutout.len().to_u32()
+            // This probe reports the expanded triangle-list counts for existing hosts.
+            counts.opaque_vertices = (mesh.opaque.len() / 4 * 6).to_u32()
+            counts.cutout_vertices = (mesh.cutout.len() / 4 * 6).to_u32()
             0
         },
         .Err(_) => 3,
@@ -126,7 +128,7 @@ priv fn build_section(cells: [TerrainCell], quads: [TerrainQuad]) -> TerrainMesh
 }
 
 priv fn append_quad(mut vertices: Vec<TerrainVertex>, quad: TerrainQuad, x: f32, y: f32, z: f32, light: u8) {
-    let corners = [quad.a, quad.b, quad.c, quad.c, quad.d, quad.a]
+    let corners = [quad.a, quad.b, quad.c, quad.d]
     for corner in corners {
         vertices.push(TerrainVertex {
             position: TerrainCorner { x: x + corner.x, y: y + corner.y, z: z + corner.z, u: corner.u, v: corner.v },
@@ -150,12 +152,12 @@ test "section meshing separates cutout and uses halo occlusion and light" {
     ]
     let .Ok(hidden) = try build_section(cells, quads) else { assert false; return }
     assert hidden.opaque.len() == 0
-    assert hidden.cutout.len() == 6
+    assert hidden.cutout.len() == 4
     assert hidden.cutout[0].position.x == 16.0
     assert hidden.cutout[0].light == 0x37
     cells[outside] = TerrainCell { first_quad: 0, quad_count: 0, occlusion: 0, light: 0xe7 }
     let .Ok(visible) = try build_section(cells, quads) else { assert false; return }
-    assert visible.opaque.len() == 6
+    assert visible.opaque.len() == 4
     assert visible.opaque[0].light == 0xe7
     assert visible.opaque[0].position.u == 0.25
 }
@@ -164,4 +166,18 @@ test "section meshing rejects ranges outside the source snapshot" {
     let cells = Vec.filled(HALO_CELLS, TerrainCell { first_quad: 0, quad_count: 0, occlusion: 0, light: 0 })
     cells[halo_index(1, 1, 1)] = TerrainCell { first_quad: 1, quad_count: 1, occlusion: 0, light: 0 }
     assert (try build_section(cells, [])).is_err()
+}
+
+test "indexed terrain expands the original two triangles and addresses a full section" {
+    let mesh = terrain_probe_mesh() catch { _ => { assert false; return } }
+    let expected_u: [f32; 6] = [0.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+    let expected_v: [f32; 6] = [0.0, 0.0, 1.0, 1.0, 1.0, 0.0]
+    assert mesh.opaque.len() == 4
+    for i in 0..6u64 {
+        let vertex = mesh.opaque[QUAD_INDICES[i].to_u64()]
+        assert vertex.position.u == expected_u[i]
+        assert vertex.position.v == expected_v[i]
+    }
+    let last = (MAX_SECTION_QUADS - 1) * 4 + QUAD_INDICES[4].to_u64()
+    assert last == 262143
 }

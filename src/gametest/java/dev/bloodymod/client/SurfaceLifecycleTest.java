@@ -13,6 +13,7 @@ import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.levelgen.FlatLevelSource;
 import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import org.lwjgl.sdl.SDLVideo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -73,13 +74,7 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
             if (liveTerrain) {
                 context.waitFor(client -> terrainRevision(client) > 0);
                 if ("1".equals(System.getenv("BLOODYMOD_TEST_RESIZE"))) {
-                    var original = context.computeOnClient(client -> new int[] {
-                        client.getWindow().getWidth(), client.getWindow().getHeight()
-                    });
-                    context.runOnClient(client -> client.getWindow().setWindowed(1064, 660));
-                    context.waitFor(client -> client.getWindow().getWidth() != original[0]
-                        || client.getWindow().getHeight() != original[1]);
-                    LOGGER.info("Blood client resized while terrain was resident");
+                    exerciseWindow(context);
                 }
                 long beforeReload = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
                 var worldReload = context.computeOnClient(Minecraft::reloadResourcePacks);
@@ -147,6 +142,35 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
 
     private static long terrainRevision(Minecraft client) {
         return terrainSurface(client).terrainReadyRevision();
+    }
+
+    private static void exerciseWindow(ClientGameTestContext context) {
+        int[][] sizes = {{1064, 660}, {900, 520}, {1200, 700}, {854, 480}};
+        for (int[] size : sizes) {
+            long revision = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
+            var before = context.computeOnClient(client -> terrainSurface(client).currentConfiguration().orElseThrow());
+            context.runOnClient(client -> client.getWindow().setWindowed(size[0], size[1]));
+            context.waitFor(client -> terrainSurface(client).currentConfiguration()
+                .filter(next -> next.width() != before.width() || next.height() != before.height())
+                .isPresent());
+            context.runOnClient(client -> {
+                if (!SDLVideo.SDL_MinimizeWindow(client.getWindow().handle())) {
+                    throw new IllegalStateException("SDL could not minimize the terrain fixture");
+                }
+            });
+            context.waitFor(SurfaceLifecycleTest::windowMinimized);
+            context.runOnClient(client -> {
+                if (!SDLVideo.SDL_RestoreWindow(client.getWindow().handle())) {
+                    throw new IllegalStateException("SDL could not restore the terrain fixture");
+                }
+            });
+            context.waitFor(client -> !windowMinimized(client) && terrainRevision(client) >= revision);
+        }
+        LOGGER.info("Blood client passed {} resize, minimize and restore cycles with resident terrain", sizes.length);
+    }
+
+    private static boolean windowMinimized(Minecraft client) {
+        return (SDLVideo.SDL_GetWindowFlags(client.getWindow().handle()) & SDLVideo.SDL_WINDOW_MINIMIZED) != 0;
     }
 
     private static BloodSurface terrainSurface(Minecraft client) {

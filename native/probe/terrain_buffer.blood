@@ -1,5 +1,8 @@
 namespace vulkan_probe
 
+priv const INDEX_BUFFER_USAGE: u32 = 64
+priv const INDEX_TYPE_UINT32: u32 = 1
+
 @repr(C)
 @derive(Copy)
 priv struct BufferInfo {
@@ -52,6 +55,7 @@ priv struct TerrainBuffer {
     priv buffer: u64
     priv memory: u64
     priv vertices: u32
+    priv address: u64
 }
 
 @derive(Copy)
@@ -67,6 +71,7 @@ priv extern service Buffer {
     @indirect fn map(address: u64, device: u64, memory: u64, offset: u64, length: u64, flags: u32, mut data: u64) -> i32
     @indirect fn unmap(address: u64, device: u64, memory: u64)
     @indirect fn bind_vertices(address: u64, command: u64, first: u32, count: u32, buffers: u64, offsets: u64)
+    @indirect fn bind_indices(address: u64, command: u64, buffer: u64, offset: u64, index_type: u32)
 }
 
 priv fn memory_type(mut arena: std.arena.SlabArena, physical: u64, proc: u64, allowed: u32, required_flags: u32) -> u32
@@ -84,12 +89,15 @@ priv fn memory_type(mut arena: std.arena.SlabArena, physical: u64, proc: u64, al
     fail .FailedCall
 }
 
-priv fn upload_terrain(mut arena: std.arena.SlabArena, device: Device, physical: u64, properties_proc: u64, vertices: [TerrainVertex]) -> TerrainBuffer
-    needs { Vulkan, Draw, Buffer, std.Unsafe } fails { DrawError } {
-    if vertices.is_empty() || vertices.len() > MAX_SECTION_QUADS * 6 { fail .FailedCall }
+priv fn upload_terrain(mut arena: std.arena.SlabArena, device: Device, physical: u64, properties_proc: u64, vertices: [TerrainVertex],
+    batched: bool) -> TerrainBuffer
+    needs { Vulkan, Draw, Buffer, Batch, std.Unsafe } fails { DrawError } {
+    if vertices.is_empty() || vertices.len() % 4 != 0 || vertices.len() > MAX_SECTION_QUADS * 4 { fail .FailedCall }
     let bytes = vertices.len() * std.mem.size_of<TerrainVertex>()
-    let staging = create_host_buffer(mut arena, device, physical, properties_proc, bytes, 128, true)?
+    let usage = if batched { ADDRESS_BUFFER_USAGE } else { 128 }
+    let staging = create_host_buffer(mut arena, device, physical, properties_proc, bytes, usage, true)?
     errdefer destroy_buffer(device, staging)
+    let address = if batched { buffer_address(mut arena, device, staging.buffer)? } else { 0 }
     let map = device_proc(device, c"vkMapMemory")?
     let unmap = device_proc(device, c"vkUnmapMemory")?
     let mapped = 0u64
@@ -100,7 +108,28 @@ priv fn upload_terrain(mut arena: std.arena.SlabArena, device: Device, physical:
         let vertex = vertices[i]
         target.write_at(i, move vertex)
     }
-    TerrainBuffer { buffer: staging.buffer, memory: staging.memory, vertices: vertices.len().to_u32() }
+    TerrainBuffer { buffer: staging.buffer, memory: staging.memory, vertices: vertices.len().to_u32(), address: address }
+}
+
+priv fn create_quad_indices(mut arena: std.arena.SlabArena, device: Device, physical: u64, properties: u64, quads: u64) -> BufferAllocation
+    needs { Vulkan, Draw, Buffer, std.Unsafe } fails { DrawError } {
+    if quads == 0 || quads > MAX_SECTION_QUADS { fail .FailedCall }
+    let bytes = quads * 6 * std.mem.size_of<u32>()
+    let allocation = create_host_buffer(mut arena, device, physical, properties, bytes, INDEX_BUFFER_USAGE, true)?
+    errdefer destroy_buffer(device, allocation)
+    let map = device_proc(device, c"vkMapMemory")?
+    let unmap = device_proc(device, c"vkUnmapMemory")?
+    let mapped = 0u64
+    check(Buffer.map(map, device.handle, allocation.memory, 0, bytes, 0, mut mapped))?
+    defer Buffer.unmap(unmap, device.handle, allocation.memory)
+    let target = std.ffi.MutPtr.from_raw<u32>(required(mapped)?)
+    for quad in 0..quads {
+        let base = (quad * 4).to_u32()
+        for i in 0..6u64 {
+            target.write_at(quad * 6 + i, base + QUAD_INDICES[i])
+        }
+    }
+    allocation
 }
 
 priv fn create_host_buffer(mut arena: std.arena.SlabArena, device: Device, physical: u64, properties_proc: u64, bytes: u64, usage: u32, prefer_device_local: bool) -> BufferAllocation
@@ -126,8 +155,9 @@ priv fn create_host_buffer(mut arena: std.arena.SlabArena, device: Device, physi
     } else {
         memory_type(mut arena, physical, properties_proc, requirements.memory_types, 6)?
     }
+    let flags = if (usage & ADDRESS_BUFFER_USAGE) != 0 { copy_to_arena(mut arena, AddressAllocationFlags {}) } else { 0 }
     let allocation = copy_to_arena(mut arena, MemoryAllocation {
-        structure_type: 5, next: 0, size: requirements.size, memory_type: memory_type,
+        structure_type: 5, next: flags, size: requirements.size, memory_type: memory_type,
     })
     memory = device_create(device, device_proc(device, c"vkAllocateMemory")?, allocation)?
     check(Buffer.bind(device_proc(device, c"vkBindBufferMemory")?, device.handle, buffer, memory, 0))?
