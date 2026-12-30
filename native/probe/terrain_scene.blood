@@ -182,7 +182,7 @@ priv struct TerrainDispatch {
     priv draw: u64
 }
 
-priv fn draw_resident(mut arena: std.arena.SlabArena, window: WindowRenderer, command: u64)
+priv fn draw_resident(mut arena: std.arena.SlabArena, window: WindowRenderer, command: u64, mut workload: TerrainWorkload)
     needs { Vulkan, Draw, Buffer, Descriptor, std.Unsafe } fails { DrawError } {
     let .Some(camera) = window.camera else { return }
     let .Some(binding) = window.atlas_binding else { return }
@@ -211,6 +211,10 @@ priv fn draw_resident(mut arena: std.arena.SlabArena, window: WindowRenderer, co
                 let buffers = copy_to_arena(mut arena, move handle)
                 Buffer.bind_vertices(api.vertices, command, 0, 1, buffers, offsets)
                 Draw.draw(api.draw, command, buffer.vertices, 1, 0, 0)
+                if workload.revision != 0 {
+                    workload.draws += 1
+                    workload.vertices += buffer.vertices.to_u64()
+                }
             }
         }
     }

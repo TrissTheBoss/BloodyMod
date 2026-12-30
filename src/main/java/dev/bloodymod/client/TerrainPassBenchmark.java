@@ -6,6 +6,7 @@ import com.mojang.renderpearl.api.commands.RenderPass;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.LongSummaryStatistics;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.block.BlockStateModelSet;
@@ -26,6 +27,7 @@ public final class TerrainPassBenchmark {
     private static final int MIN_SAMPLES = 120;
     private static final int QUERY_PAIRS = 16;
     private static final long[] vanillaSubmitted = new long[QUERY_PAIRS];
+    private static final Workload[] vanillaWorkload = new Workload[QUERY_PAIRS];
     private static final ArrayList<Long> samples = new ArrayList<>();
     private static GpuQueryPool vanillaQueries;
     private static int oldest;
@@ -37,6 +39,15 @@ public final class TerrainPassBenchmark {
     private static boolean fixtureReady;
     private static Fixture fixture;
     private static long fixtureSince;
+    private static int preparedDraws;
+    private static long preparedIndices;
+    private static int recordedDraws;
+    private static int recordedCalls;
+    private static LongSummaryStatistics drawCalls = new LongSummaryStatistics();
+    private static LongSummaryStatistics logicalDraws = new LongSummaryStatistics();
+    private static LongSummaryStatistics inputElements = new LongSummaryStatistics();
+
+    record Workload(long drawCalls, long logicalDraws, long inputElements) {}
 
     private record Fixture(ClientLevel level, BlockStateModelSet models, Vec3 position,
             Matrix4f rotation, Matrix4f projection, List<?> settings) {}
@@ -73,12 +84,15 @@ public final class TerrainPassBenchmark {
                 break;
             }
             long ticks = pair[1].getAsLong() - pair[0].getAsLong();
-            sample(Math.round(ticks * (double) device.getDeviceInfo().timestampPeriod()), vanillaSubmitted[oldest]);
+            sample(Math.round(ticks * (double) device.getDeviceInfo().timestampPeriod()), vanillaSubmitted[oldest],
+                vanillaWorkload[oldest]);
             oldest = (oldest + 1) % QUERY_PAIRS;
             pending--;
         }
         if (pending < QUERY_PAIRS && active()) {
             recording = (oldest + pending) % QUERY_PAIRS;
+            recordedDraws = 0;
+            recordedCalls = 0;
             vanillaSubmitted[recording] = System.nanoTime();
             pass.writeTimestamp(vanillaQueries, recording * 2);
         }
@@ -86,6 +100,10 @@ public final class TerrainPassBenchmark {
 
     public static void endVanilla(RenderPass pass) {
         if (recording >= 0) {
+            if (FIXED_FIXTURE && recordedDraws != preparedDraws) {
+                invalidate("vanilla terrain draw counts disagreed between preparation and recording");
+            }
+            vanillaWorkload[recording] = FIXED_FIXTURE ? new Workload(recordedCalls, recordedDraws, preparedIndices) : null;
             pass.writeTimestamp(vanillaQueries, recording * 2 + 1);
             pending++;
             recording = -1;
@@ -99,7 +117,28 @@ public final class TerrainPassBenchmark {
         }
     }
 
-    static void sample(long elapsedNs, long submittedNs) {
+    public static void beginVanillaPreparation() {
+        preparedDraws = 0;
+        preparedIndices = 0;
+    }
+
+    public static boolean countVanillaWorkload() {
+        return FIXED_FIXTURE && "vanilla".equals(MODE) && active() && fixtureReady;
+    }
+
+    public static void preparedVanillaDraw(int indices) {
+        preparedDraws++;
+        preparedIndices += indices;
+    }
+
+    public static void recordedVanillaDraws(int calls, int draws) {
+        if (FIXED_FIXTURE && recording >= 0) {
+            recordedCalls += calls;
+            recordedDraws += draws;
+        }
+    }
+
+    static void sample(long elapsedNs, long submittedNs, Workload workload) {
         if (trial == TRIALS || invalidated) {
             return;
         }
@@ -113,6 +152,11 @@ public final class TerrainPassBenchmark {
         long elapsed = submittedNs - started;
         if (elapsed >= WARMUP_NS && elapsed < WARMUP_NS + SAMPLE_NS) {
             samples.add(elapsedNs);
+            if (workload != null) {
+                drawCalls.accept(workload.drawCalls());
+                logicalDraws.accept(workload.logicalDraws());
+                inputElements.accept(workload.inputElements());
+            }
         }
         if (elapsed >= WARMUP_NS + SAMPLE_NS) {
             if (samples.size() < MIN_SAMPLES) {
@@ -122,6 +166,15 @@ public final class TerrainPassBenchmark {
             samples.sort(Comparator.naturalOrder());
             LOGGER.info("{} terrain GPU trial {} samples={} median_ns={} p95_ns={} p99_ns={}", MODE, ++trial,
                 samples.size(), percentile(0.50), percentile(0.95), percentile(0.99));
+            if (drawCalls.getCount() != 0) {
+                LOGGER.info("{} terrain workload trial {} calls={}..{} draws={}..{} {}={}..{} triangles={}..{}",
+                    MODE, trial, drawCalls.getMin(), drawCalls.getMax(), logicalDraws.getMin(), logicalDraws.getMax(),
+                    "vanilla".equals(MODE) ? "indices" : "vertices", inputElements.getMin(), inputElements.getMax(),
+                    inputElements.getMin() / 3, inputElements.getMax() / 3);
+                drawCalls = new LongSummaryStatistics();
+                logicalDraws = new LongSummaryStatistics();
+                inputElements = new LongSummaryStatistics();
+            }
             samples.clear();
             started = submittedNs;
         }

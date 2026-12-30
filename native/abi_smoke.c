@@ -19,6 +19,11 @@ _Static_assert(offsetof(vulkan_probe_TerrainQuad, reserved) == 86, "terrain rese
 _Static_assert(offsetof(vulkan_probe_TerrainTiming, submitted_ns) == 0, "timing submission offset");
 _Static_assert(offsetof(vulkan_probe_TerrainTiming, revision) == 8, "timing revision offset");
 _Static_assert(offsetof(vulkan_probe_TerrainTiming, elapsed_ns) == 16, "timing elapsed offset");
+_Static_assert(offsetof(vulkan_probe_TerrainWorkload, submitted_ns) == 0, "workload submission offset");
+_Static_assert(offsetof(vulkan_probe_TerrainWorkload, revision) == 8, "workload revision offset");
+_Static_assert(offsetof(vulkan_probe_TerrainWorkload, elapsed_ns) == 16, "workload elapsed offset");
+_Static_assert(offsetof(vulkan_probe_TerrainWorkload, draws) == 24, "workload draws offset");
+_Static_assert(offsetof(vulkan_probe_TerrainWorkload, vertices) == 32, "workload vertices offset");
 
 static void check(int32_t value, int32_t expected) {
     const int32_t trap = blood_last_trap_code();
@@ -93,6 +98,10 @@ int main(void) {
     vulkan_probe_TerrainTiming timing = {1, 2, 3};
     check_surface(bloodymod_terrain_timing_tagged(0, 100, 1, &timing), 3);
     assert(timing.submitted_ns == 0 && timing.revision == 0 && timing.elapsed_ns == 0);
+    vulkan_probe_TerrainWorkload workload = {1, 2, 3, 4, 5};
+    check_surface(bloodymod_terrain_workload(0, 100, 1, &workload), 3);
+    assert(workload.submitted_ns == 0 && workload.revision == 0 && workload.elapsed_ns == 0
+        && workload.draws == 0 && workload.vertices == 0);
     bloody_surface_thread_leave();
     return 0;
 }

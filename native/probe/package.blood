@@ -8,7 +8,7 @@ Package {
             "bloodymod_surface_create", "bloodymod_surface_resize", "bloodymod_surface_present", "bloodymod_surface_destroy",
             "bloodymod_terrain_probe", "bloodymod_terrain_atlas_upload", "bloodymod_terrain_section_upload",
             "bloodymod_terrain_camera", "bloodymod_terrain_clear", "bloodymod_terrain_retain",
-            "bloodymod_terrain_timing", "bloodymod_terrain_timing_tagged",
+            "bloodymod_terrain_timing", "bloodymod_terrain_timing_tagged", "bloodymod_terrain_workload",
             "bloodymod_frame_profile", "bloodymod_terrain_limits",
         ]
         windows: Link { libs: ["kernel32"] }

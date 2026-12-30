@@ -88,7 +88,7 @@ public final class BloodSurface implements GpuSurface {
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         terrainLimits = "1".equals(System.getenv("BLOODYMOD_TERRAIN")) ? bind(exports, "bloodymod_terrain_limits",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS)) : null;
-        terrainTiming = TerrainPassBenchmark.bloodEnabled() ? bind(exports, "bloodymod_terrain_timing_tagged",
+        terrainTiming = TerrainPassBenchmark.bloodEnabled() ? bind(exports, "bloodymod_terrain_workload",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, ADDRESS)) : null;
         profileCall = System.getenv("BLOODYMOD_FRAME_PROFILE") == null ? null : bind(exports,
             "bloodymod_frame_profile", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS));
@@ -318,6 +318,7 @@ public final class BloodSurface implements GpuSurface {
         try {
             long elapsedNs = 0;
             long submittedNs = 0;
+            TerrainPassBenchmark.Workload workload = null;
             long revision = terrainReadyRevision();
             if (timingRevision != 0 && timingRevision != revision) {
                 TerrainPassBenchmark.invalidate("terrain readiness or revision changed");
@@ -334,7 +335,7 @@ public final class BloodSurface implements GpuSurface {
                     }
                 }
                 try (var scratch = Arena.ofConfined()) {
-                    var result = scratch.allocate(3L * Long.BYTES, Long.BYTES);
+                    var result = scratch.allocate(5L * Long.BYTES, Long.BYTES);
                     int timingStatus = checked((int) terrainTiming.invokeExact(token, System.nanoTime(), revision, result),
                         "terrain timing");
                     if (timingStatus != SUCCESS) {
@@ -343,6 +344,8 @@ public final class BloodSurface implements GpuSurface {
                     if (result.get(JAVA_LONG, Long.BYTES) == revision) {
                         submittedNs = result.get(JAVA_LONG, 0);
                         elapsedNs = result.get(JAVA_LONG, 2L * Long.BYTES);
+                        long draws = result.get(JAVA_LONG, 3L * Long.BYTES);
+                        workload = new TerrainPassBenchmark.Workload(draws, draws, result.get(JAVA_LONG, 4L * Long.BYTES));
                     }
                 }
             }
@@ -364,7 +367,7 @@ public final class BloodSurface implements GpuSurface {
                 LOGGER.info("Blood presented its first Minecraft window frame");
             }
             if (status == SUCCESS && elapsedNs > 0) {
-                TerrainPassBenchmark.sample(elapsedNs, submittedNs);
+                TerrainPassBenchmark.sample(elapsedNs, submittedNs, workload);
             }
         } catch (Throwable failure) {
             fail(failure);

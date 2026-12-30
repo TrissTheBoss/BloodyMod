@@ -66,6 +66,21 @@ On the RX 6800 XT, `gradlew.bat runTerrainPassBenchmark --offline --no-daemon` c
 
 A separate Blood run with Vulkan synchronization validation resized the framebuffer from 1280 × 720 to 1056 × 615 during warm-up. The swapchain reconfiguration invalidated the run before it printed a trial. The native build used Blood 0.0.26 (`2be6ca2d`, store vintage `33f2e756`). The commands in `native/build.ps1` passed native tests, check, lint with advisory findings and both builds. The regenerated Win64 C ABI smoke test also passed.
 
+## Terrain draw workload
+
+The fixed fixture reports the minimum and maximum workload across the accepted timestamp samples in each trial. The counters cover the same opaque and cutout scope as the timing queries. Blood counts direct draws and vertex records after section frustum culling. For vanilla, the benchmark sums the opaque group's index counts while Minecraft prepares its draw entries, then counts backend draw calls and entries as the same group records them. A mismatch between preparation and recording invalidates the run. One indirect call can contain multiple entries. Both paths count submitted triangles before GPU clipping and culling. For this quad fixture, six indices reference four vanilla vertex records per quad, so the vertex-record comparison derives vanilla's figure from its index count. Hardware vertex shader invocation counts can differ due to cache reuse.
+
+`bloodymod_terrain_workload` accepts the same render-thread token, frame timestamp and ready revision as the tagged timing call. It borrows an exclusive, 8-byte-aligned, 40-byte result. The first three 64-bit fields match `TerrainTiming`. Offsets 24 and 32 contain unsigned 64-bit recorded draws and submitted vertices. It returns the existing timing statuses and writes zeros for an invalid token or absent completed sample. Check the Blood trap immediately on the same thread. The two existing timing exports still use their original layouts.
+
+| Fixed fixture at 1280 × 720 | Draw calls | Draw entries | Index elements | Vertex records | Submitted triangles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Vanilla | 2 | 24 | 85,596 | 57,064 (derived) | 28,532 |
+| Blood | 24 | 24 | — | 85,596 | 28,532 |
+
+Both paths submit the same triangle count. Blood sends 50% more vertex records and issues 12 times as many draw calls. The counters identify two distinct changes to test independently. Test indexed quads with the current draw batching first to isolate vertex reuse, then measure batching separately. The workload counts alone cannot attribute a share of GPU time to either change.
+
+Counts were constant across three trials per renderer. With the counters active, per-trial median terrain GPU time was 0.07812–0.07948 ms for vanilla and 0.08764–0.08788 ms for Blood. The locked Blood native tests, check, lint and builds passed with advisory findings. The regenerated Win64 ABI smoke test and the Fabric lifecycle test with Vulkan synchronization validation passed.
+
 ## Verification and remaining gates
 
 The locked native Blood build, tests, check and lint completed with advisory lint findings. The regenerated Win64 ABI smoke test passed. The Fabric lifecycle suite passed with Khronos Vulkan validation, including a resize from 854 × 480 to 1064 × 660 with resident terrain, an in-world reload, a block update, a one-section move retaining 100 entries, a dimension switch, reopening the world and shutdown. The run logged no Vulkan validation errors.

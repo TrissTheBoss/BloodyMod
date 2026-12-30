@@ -2,7 +2,7 @@
   "required": true,
   "package": "dev.bloodymod.client.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["MinecraftSurfaceMixin", "MinecraftSurfaceAccess", "LevelTerrainMixin", "AtlasSpriteAccess", "SpriteImageAccess", "TerrainPassTimingMixin", "TerrainBenchmarkMouseMixin"],
+  "client": ["MinecraftSurfaceMixin", "MinecraftSurfaceAccess", "LevelTerrainMixin", "AtlasSpriteAccess", "SpriteImageAccess", "TerrainPassTimingMixin", "TerrainBenchmarkMouseMixin", "VanillaTerrainPreparationMixin", "VanillaTerrainDrawMixin"],
   "injectors": {
     "defaultRequire": 1
   }
