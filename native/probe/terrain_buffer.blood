@@ -88,7 +88,7 @@ priv fn upload_terrain(mut arena: std.arena.SlabArena, device: Device, physical:
     needs { Vulkan, Draw, Buffer, std.Unsafe } fails { DrawError } {
     if vertices.is_empty() || vertices.len() > MAX_SECTION_QUADS * 6 { fail .FailedCall }
     let bytes = vertices.len() * std.mem.size_of<TerrainVertex>()
-    let staging = create_host_buffer(mut arena, device, physical, properties_proc, bytes, 128)?
+    let staging = create_host_buffer(mut arena, device, physical, properties_proc, bytes, 128, true)?
     errdefer destroy_buffer(device, staging)
     let map = device_proc(device, c"vkMapMemory")?
     let unmap = device_proc(device, c"vkUnmapMemory")?
@@ -103,7 +103,7 @@ priv fn upload_terrain(mut arena: std.arena.SlabArena, device: Device, physical:
     TerrainBuffer { buffer: staging.buffer, memory: staging.memory, vertices: vertices.len().to_u32() }
 }
 
-priv fn create_host_buffer(mut arena: std.arena.SlabArena, device: Device, physical: u64, properties_proc: u64, bytes: u64, usage: u32) -> BufferAllocation
+priv fn create_host_buffer(mut arena: std.arena.SlabArena, device: Device, physical: u64, properties_proc: u64, bytes: u64, usage: u32, prefer_device_local: bool) -> BufferAllocation
     needs { Vulkan, Draw, Buffer, std.Unsafe } fails { DrawError } {
     let info = copy_to_arena(mut arena, BufferInfo {
         structure_type: 12, next: 0, flags: 0, size: bytes, usage: usage,
@@ -118,7 +118,14 @@ priv fn create_host_buffer(mut arena: std.arena.SlabArena, device: Device, physi
     let requirements = arena.alloc_bytes(std.mem.size_of<BufferRequirements>(), std.mem.align_of<BufferRequirements>())
     Buffer.requirements(device_proc(device, c"vkGetBufferMemoryRequirements")?, device.handle, buffer, requirements)
     let requirements = std.ffi.Ptr.from_raw<BufferRequirements>(requirements).read()
-    let memory_type = memory_type(mut arena, physical, properties_proc, requirements.memory_types, 6)?
+    let memory_type = if prefer_device_local {
+        memory_type(mut arena, physical, properties_proc, requirements.memory_types, 7) catch {
+            DrawError.FailedCall => memory_type(mut arena, physical, properties_proc, requirements.memory_types, 6)?
+            _ => ?
+        }
+    } else {
+        memory_type(mut arena, physical, properties_proc, requirements.memory_types, 6)?
+    }
     let allocation = copy_to_arena(mut arena, MemoryAllocation {
         structure_type: 5, next: 0, size: requirements.size, memory_type: memory_type,
     })

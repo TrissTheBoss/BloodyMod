@@ -83,7 +83,7 @@ priv fn upload_atlas(mut arena: std.arena.SlabArena, window: WindowRenderer, wid
     needs { Vulkan, Draw, Buffer, Image, std.Unsafe } fails { DrawError } {
     let properties = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceMemoryProperties"))?
     let device = window.device
-    let staging = create_host_buffer(mut arena, device, window.physical, properties, pixels.len(), 1)?
+    let staging = create_host_buffer(mut arena, device, window.physical, properties, pixels.len(), 1, false)?
     defer destroy_buffer(device, staging)
     fill_atlas_staging(device, staging, pixels)?
     let atlas = allocate_image(mut arena, window, properties, width, height, 43, 7, 1)?
@@ -92,7 +92,7 @@ priv fn upload_atlas(mut arena: std.arena.SlabArena, window: WindowRenderer, wid
     for i in 0..pixels.len() / 4 {
         if pixels[i * 4 + 3] != 0 { sample = i; break }
     }
-    let readback = create_host_buffer(mut arena, device, window.physical, properties, 4, 2)?
+    let readback = create_host_buffer(mut arena, device, window.physical, properties, 4, 2, false)?
     defer destroy_buffer(device, readback)
     copy_atlas(mut arena, window, staging.buffer, atlas.image, width, height, readback.buffer, sample)?
     let map = device_proc(device, c"vkMapMemory")?

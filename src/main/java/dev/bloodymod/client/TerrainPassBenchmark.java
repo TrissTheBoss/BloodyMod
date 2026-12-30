@@ -98,13 +98,26 @@ public final class TerrainPassBenchmark {
     }
 
     static boolean cameraReady() {
-        if (!FIXED_FIXTURE || fixedCamera()) {
+        if (!FIXED_FIXTURE) {
+            return true;
+        }
+        var client = Minecraft.getInstance();
+        if (!client.isPaused() && fixedCamera()) {
             return true;
         }
         if (started != 0) {
             invalidated = true;
             samples.clear();
-            LOGGER.warn("{} terrain GPU run invalidated because the fixture camera moved", MODE);
+            var player = client.player;
+            if (client.isPaused()) {
+                LOGGER.warn("{} terrain GPU run invalidated because the fixture was paused", MODE);
+            } else if (player == null) {
+                LOGGER.warn("{} terrain GPU run invalidated because the player left the fixture", MODE);
+            } else {
+                LOGGER.warn("{} terrain GPU run invalidated at ({}, {}, {}) yaw={} pitch={} spectator={}",
+                    MODE, player.getX(), player.getY(), player.getZ(), player.getYRot(), player.getXRot(),
+                    player.isSpectator());
+            }
         }
         return false;
     }

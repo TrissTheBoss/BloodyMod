@@ -70,3 +70,20 @@ Compared with the stationary milestone 2 runs above, the Blood median fell by ab
 Both timers cover GPU commands emitted through Vulkan. Minecraft's Java code records and submits native backend work. The original measurements therefore compare GPU workloads and execution conditions. They do not measure Blood against JVM execution speed.
 
 The remaining GPU cost has not been attributed to individual causes. Blood expands each quad into six vertex records and keeps per-section vertex buffers in host-visible, coherent memory. Minecraft uses indexed quad drawing and supports terrain multi-draw. Blood also uses a single-level atlas and runs alongside Minecraft's off-screen renderer. Queue waits and object creation outside the timestamp interval affect frame throughput independently of the measured pass.
+
+### Vertex memory audit
+
+On the Radeon RX 6800 XT, the first memory type matching `HOST_VISIBLE | HOST_COHERENT` for the terrain vertex buffer was type 1, backed by system memory. A Vulkan probe verified that the same vertex-buffer usage supported type 2, which also has `DEVICE_LOCAL` and is backed by the GPU's local heap. Both types were available for the tested buffer sizes from 28 bytes to 10.5 MiB. The terrain uploader now prefers the mapped device-local type and falls back to the original host-visible choice when no compatible type has all three flags. Atlas staging and readback use the original selection.
+
+The comparison uses the same opaque and cutout fixture, with back-face culling enabled in both Blood binaries. The binaries differ in their vertex memory preference. The before and after Blood window captures of the fixture were byte-identical.
+
+| Vertex memory | Trial | Samples | Median (ms) | p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Device-local | 1 | 2,458 | 0.0235 | 0.0658 |
+| Device-local | 2 | 2,456 | 0.0227 | 0.0241 |
+| Device-local | 3 | 2,461 | 0.0227 | 0.0244 |
+| System | 1 | 2,462 | 0.0882 | 0.1141 |
+
+Two later system-memory trials were discarded after the integrated server paused. The earlier unpaused system-memory run measured about 0.147 ms. The clean same-session system-memory repeat remained roughly 3.8 times as expensive as the device-local draws in the first paired trials. The device-local medians were also below the original vanilla range of 0.085–0.091 ms. These are steady-state pass measurements. Upload speed and full-frame throughput require separate tests.
+
+The benchmark launcher suppresses mouse look so startup pointer motion cannot invalidate the camera. The benchmark invalidates a run if the camera moves, the spectator leaves, or the game pauses after timing starts.
