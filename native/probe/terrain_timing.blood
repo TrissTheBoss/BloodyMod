@@ -21,7 +21,7 @@ priv struct TimestampPoolInfo {
 
 priv fn timestamp_pool(mut arena: std.arena.SlabArena, window: WindowRenderer) -> u64
     needs { Vulkan, Draw, std.Unsafe } fails { DrawError } {
-    if !window.measure_terrain || window.timestamp_bits == 0 { return 0 }
+    if window.timestamp_bits == 0 { return 0 }
     let info = copy_to_arena(mut arena, TimestampPoolInfo {
         structure_type: 11, next: 0, flags: 0, query_type: 2, count: 2, statistics: 0,
     })

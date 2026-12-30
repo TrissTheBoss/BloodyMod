@@ -49,8 +49,25 @@ Each variant completed three fixed-camera trials with 2,475–2,476 samples per 
 
 `bloodymod_terrain_limits` takes the render-thread surface token and writes to an exclusive 4-byte-aligned, 16-byte `TerrainLimits` record. Its four unsigned 32-bit fields are capacity, horizontal radius, sections below and sections above. Status 0 indicates success and 3 indicates an invalid token. Check the Blood trap status immediately. Native eviction and Java scheduling use the same negotiated dimensions. Java validates the full region fits in the native cache before creating terrain state. The current negotiation yields 125 entries within the 128-entry capacity.
 
+## Fixed-fixture timing guards
+
+The timing launcher waits for a one-second stable render-state interval before arming queries. It pins the rendered camera position, view rotation and projection, framebuffer dimensions, world, baked block models and terrain graphics settings. Vanilla requires an empty section compilation queue. Blood requires a stable ready terrain revision before arming queries and invalidates on readiness or revision changes and swapchain reconfiguration.
+
+`bloodymod_terrain_timing_tagged` takes the same render-thread surface token, a caller monotonic frame timestamp in nanoseconds and the ready terrain revision. It borrows an exclusive, 8-byte-aligned, 24-byte `TerrainTiming` output. The three unsigned 64-bit fields at offsets 0, 8 and 16 carry the submitted frame timestamp, terrain revision and measured GPU duration in nanoseconds. A zero result means no completed sample. A zero input revision retrieves a sample without arming another query. The host checks the Blood trap immediately on the same thread. Status 0 indicates success, 2 means the Vulkan queue cannot measure timestamps and 3 means the token is invalid.
+
+Blood uses the frame tag attached to each completed query and accepts only samples from the pinned ready revision. Vanilla records the host frame timestamp alongside each query pair. Both assign samples to the 15-second capture by that timestamp, after a fresh 10-second warm-up, and require at least 120 valid samples per trial. Each trial reports the median, p95 and p99. If the fixture, camera or settings change, or the sample count falls below the threshold, discard the run and relaunch the fixture to warm up again.
+
+On the RX 6800 XT, `gradlew.bat runTerrainPassBenchmark --offline --no-daemon` completed three guarded trials per renderer at 1280 × 720, with the rendered camera pinned at (0.5, 85.62, 0.5). These are GPU timings for the terrain draw scopes described in the [milestone 2 record](MILESTONE-2.md). Blood still draws its local region and the prototype leaves Minecraft's off-screen work active.
+
+| Renderer | Samples per trial | Median range (ms) | p95 range (ms) | p99 range (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Vanilla | 32,793–38,339 | 0.07732–0.08668 | 0.11032–0.15304 | 0.13440–0.23848 |
+| Blood | 2,475 | 0.08772–0.08780 | 0.08928–0.08936 | 0.09016–0.09064 |
+
+A separate Blood run with Vulkan synchronization validation resized the framebuffer from 1280 × 720 to 1056 × 615 during warm-up. The swapchain reconfiguration invalidated the run before it printed a trial. The native build used Blood 0.0.26 (`2be6ca2d`, store vintage `33f2e756`). The commands in `native/build.ps1` passed native tests, check, lint with advisory findings and both builds. The regenerated Win64 C ABI smoke test also passed.
+
 ## Verification and remaining gates
 
 The locked native Blood build, tests, check and lint completed with advisory lint findings. The regenerated Win64 ABI smoke test passed. The Fabric lifecycle suite passed with Khronos Vulkan validation, including a resize from 854 × 480 to 1064 × 660 with resident terrain, an in-world reload, a block update, a one-section move retaining 100 entries, a dimension switch, reopening the world and shutdown. The run logged no Vulkan validation errors.
 
-The milestone still needs broader scene and resource-counter captures, full camera and projection validation for timing, and repeated resize and minimize coverage. The diagnostic runs establish a before/after baseline for this route. A matched whole-frame comparison against vanilla remains pending.
+The milestone still needs broader scene and resource-counter captures and repeated resize and minimize coverage. The diagnostic runs establish a before/after baseline for this route. A matched whole-frame comparison against vanilla remains pending.

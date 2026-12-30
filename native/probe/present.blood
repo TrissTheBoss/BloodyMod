@@ -2,10 +2,12 @@ namespace vulkan_probe
 
 priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRenderer) -> i32
     needs { Vulkan, Wsi, Draw, Buffer, Descriptor, Timestamp, std.Unsafe } fails { DrawError } {
-    window.terrain_ns = 0
+    window.timing_result = EMPTY_TERRAIN_TIMING
+    let request = window.timing_request
+    window.timing_request = EMPTY_TERRAIN_TIMING
     let device = window.device
     let slot = window.frame_index
-    if window.measure_terrain && window.frames[slot].query == 0 {
+    if request.revision != 0 && window.frames[slot].query == 0 {
         window.frames[slot].query = timestamp_pool(mut arena, window)?
     }
     let frame = window.frames[slot]
@@ -16,7 +18,12 @@ priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRendere
         check(Wsi.fence_wait(wait, device.handle, 1, fences, 1, std.u64.MAX))?
         window.completed = std.num.max(window.completed, frame.serial)
         window.frames[slot].serial = 0
-        if frame.measured { window.terrain_ns = elapsed_terrain(mut arena, window, frame.query)? }
+        if frame.timing_revision != 0 {
+            window.timing_result = TerrainTiming {
+                submitted_ns: frame.timing_submitted_ns, revision: frame.timing_revision,
+                elapsed_ns: elapsed_terrain(mut arena, window, frame.query)?,
+            }
+        }
         collect_retired(mut window)
     }
     let acquire_start = if window.profiling { std.perf.now_ns() } else { 0 }
@@ -32,7 +39,7 @@ priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRendere
     let ready = copy_to_arena(mut arena, frame.acquire)
     let finished = copy_to_arena(mut arena, target.finished)
     let stages = copy_to_arena(mut arena, 65536u32)
-    let measured = record_frame(mut arena, mut window, frame, target.framebuffer)?
+    let measured = record_frame(mut arena, mut window, frame, target.framebuffer, request.revision != 0)?
     let buffers = copy_to_arena(mut arena, frame.command)
     let submit_info = copy_to_arena(mut arena, SubmitInfo {
         structure_type: 4, next: 0, wait_count: 1, wait_semaphores: ready, wait_stages: stages,
@@ -45,7 +52,8 @@ priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRendere
     check(Draw.submit(submit, window.queue, 1, submit_info, frame.fence))?
     window.submitted += 1
     window.frames[slot].serial = window.submitted
-    window.frames[slot].measured = measured
+    window.frames[slot].timing_submitted_ns = request.submitted_ns
+    window.frames[slot].timing_revision = if measured { request.revision } else { 0 }
     window.frame_index = (slot + 1) % window.frames.len()
     if window.profiling { window.profile.submit_ns = std.perf.now_ns() - submit_start }
 
@@ -64,7 +72,7 @@ priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRendere
     if acquired == SUBOPTIMAL { return RETRY_SURFACE }
     0
 }
-priv fn record_frame(mut arena: std.arena.SlabArena, mut window: WindowRenderer, frame: FrameSlot, framebuffer: u64) -> bool
+priv fn record_frame(mut arena: std.arena.SlabArena, mut window: WindowRenderer, frame: FrameSlot, framebuffer: u64, measure: bool) -> bool
     needs { Vulkan, Draw, Buffer, Descriptor, Timestamp, std.Unsafe } fails { DrawError } {
     let device = window.device
     let setup_start = if window.profiling { std.perf.now_ns() } else { 0 }
@@ -81,8 +89,7 @@ priv fn record_frame(mut arena: std.arena.SlabArena, mut window: WindowRenderer,
         width: window.width, height: window.height, clear_count: 2, clear_values: clear,
     }
     let terrain = window.terrain_pipeline != 0 && window.camera.is_some() && !window.sections.is_empty()
-    let pool = if terrain && window.measure_terrain { frame.query } else { 0 }
-    window.measure_terrain = false
+    let pool = if terrain && measure { frame.query } else { 0 }
     let record_start = if window.profiling { std.perf.now_ns() } else { 0 }
     if terrain {
         record_terrain(mut arena, window, command, move pass_info, pool)?
@@ -178,7 +185,8 @@ priv struct FrameSlot {
     priv command: u64
     priv query: u64
     priv serial: u64
-    priv measured: bool
+    priv timing_submitted_ns: u64
+    priv timing_revision: u64
 }
 
 @repr(C)
@@ -213,5 +221,6 @@ priv fn build_frame_command(mut arena: std.arena.SlabArena, window: WindowRender
     let fence = device_create(device, device_proc(device, c"vkCreateFence")?, fence_info)?
     errdefer drop_device_object(device, c"vkDestroyFence", fence)
     let acquire = create_frame_semaphore(mut arena, device)?
-    FrameSlot { fence: fence, acquire: acquire, pool: pool, command: command, query: 0, serial: 0, measured: false }
+    FrameSlot { fence: fence, acquire: acquire, pool: pool, command: command, query: 0, serial: 0,
+        timing_submitted_ns: 0, timing_revision: 0 }
 }

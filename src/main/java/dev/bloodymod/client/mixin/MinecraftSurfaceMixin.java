@@ -32,8 +32,10 @@ abstract class MinecraftSurfaceMixin {
     @Inject(method = "renderFrame", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/client/renderer/GameRenderer;render()V"))
     private void bloodymod$updateTerrain(boolean tick, CallbackInfo callback) {
+        Minecraft client = (Minecraft) (Object) this;
+        TerrainPassBenchmark.observeFrame(client);
         if (windowSurface instanceof BloodSurface surface) {
-            surface.updateTerrain((Minecraft) (Object) this);
+            surface.updateTerrain(client);
         }
     }
 

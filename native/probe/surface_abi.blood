@@ -63,14 +63,32 @@ pub fn surface_present(token: u64) -> i32 {
     }
 }
 
+@repr(C)
+@derive(Copy)
+pub struct TerrainTiming {
+    pub submitted_ns: u64
+    pub revision: u64
+    pub elapsed_ns: u64
+}
+
+priv const EMPTY_TERRAIN_TIMING: TerrainTiming = TerrainTiming { submitted_ns: 0, revision: 0, elapsed_ns: 0 }
+
 @export("bloodymod_terrain_timing")
 pub fn terrain_timing(token: u64, mut elapsed_ns: u64) -> i32 {
-    elapsed_ns = 0
+    let result = EMPTY_TERRAIN_TIMING
+    let status = terrain_timing_tagged(token, 0, 1, mut result)
+    elapsed_ns = result.elapsed_ns
+    status
+}
+
+@export("bloodymod_terrain_timing_tagged")
+pub fn terrain_timing_tagged(token: u64, submitted_ns: u64, revision: u64, mut result: TerrainTiming) -> i32 {
+    result = EMPTY_TERRAIN_TIMING
     std.hot.try_with_box_mut<WindowRenderer, i32>(token) { window =>
         if window.timestamp_bits == 0 { return SURFACE_FAILURE }
-        window.measure_terrain = true
-        elapsed_ns = window.terrain_ns
-        window.terrain_ns = 0
+        window.timing_request = TerrainTiming { submitted_ns: submitted_ns, revision: revision, elapsed_ns: 0 }
+        result = window.timing_result
+        window.timing_result = EMPTY_TERRAIN_TIMING
         0
     } ?? INVALID_SURFACE
 }

@@ -16,6 +16,9 @@ _Static_assert(offsetof(vulkan_probe_TerrainQuad, tint) == 80, "terrain tint off
 _Static_assert(offsetof(vulkan_probe_TerrainQuad, layer) == 84, "terrain layer offset");
 _Static_assert(offsetof(vulkan_probe_TerrainQuad, face) == 85, "terrain face offset");
 _Static_assert(offsetof(vulkan_probe_TerrainQuad, reserved) == 86, "terrain reserved offset");
+_Static_assert(offsetof(vulkan_probe_TerrainTiming, submitted_ns) == 0, "timing submission offset");
+_Static_assert(offsetof(vulkan_probe_TerrainTiming, revision) == 8, "timing revision offset");
+_Static_assert(offsetof(vulkan_probe_TerrainTiming, elapsed_ns) == 16, "timing elapsed offset");
 
 static void check(int32_t value, int32_t expected) {
     const int32_t trap = blood_last_trap_code();
@@ -87,9 +90,9 @@ int main(void) {
     profile.slot_wait_ns = UINT64_MAX;
     check_surface(bloodymod_frame_profile(0, &profile), 3);
     assert(profile.slot_wait_ns == 0);
-    uint64_t elapsed_ns = UINT64_MAX;
-    check_surface(bloodymod_terrain_timing(0, &elapsed_ns), 3);
-    assert(elapsed_ns == 0);
+    vulkan_probe_TerrainTiming timing = {1, 2, 3};
+    check_surface(bloodymod_terrain_timing_tagged(0, 100, 1, &timing), 3);
+    assert(timing.submitted_ns == 0 && timing.revision == 0 && timing.elapsed_ns == 0);
     bloody_surface_thread_leave();
     return 0;
 }

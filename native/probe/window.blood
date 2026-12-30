@@ -44,8 +44,8 @@ priv struct WindowRenderer {
     priv sections: Vec<ResidentSection>
     priv camera: Option<TerrainCamera>
     priv timestamp_bits: u32
-    priv measure_terrain: bool
-    priv terrain_ns: u64
+    priv timing_request: TerrainTiming
+    priv timing_result: TerrainTiming
     priv profiling: bool
     priv profile: FrameProfile
     priv targets: Vec<FrameTarget>
@@ -132,7 +132,7 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
         atlas: .None, atlas_binding: .None,
         terrain_vertex: terrain_vertex, terrain_fragment: terrain_fragment, terrain_layout: 0,
         terrain_pipeline: 0, sections: [], camera: .None, timestamp_bits: timestamp_bits,
-        measure_terrain: false, terrain_ns: 0, profiling: false, profile: FrameProfile {},
+        timing_request: EMPTY_TERRAIN_TIMING, timing_result: EMPTY_TERRAIN_TIMING, profiling: false, profile: FrameProfile {},
         targets: [], frames: [], frame_index: 0, submitted: 0, completed: 0, retired: [],
     }
 }
@@ -230,8 +230,10 @@ priv fn configure_window(mut arena: std.arena.SlabArena, mut window: WindowRende
         collect_retired(mut window)
         for i in 0..window.frames.len() {
             window.frames[i].serial = 0
-            window.frames[i].measured = false
+            window.frames[i].timing_revision = 0
         }
+        window.timing_request = EMPTY_TERRAIN_TIMING
+        window.timing_result = EMPTY_TERRAIN_TIMING
     }
     drop_swapchain(mut window)
     errdefer drop_swapchain(mut window)

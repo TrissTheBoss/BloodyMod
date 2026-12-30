@@ -88,8 +88,8 @@ public final class BloodSurface implements GpuSurface {
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         terrainLimits = "1".equals(System.getenv("BLOODYMOD_TERRAIN")) ? bind(exports, "bloodymod_terrain_limits",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS)) : null;
-        terrainTiming = TerrainPassBenchmark.bloodEnabled() ? bind(exports, "bloodymod_terrain_timing",
-            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS)) : null;
+        terrainTiming = TerrainPassBenchmark.bloodEnabled() ? bind(exports, "bloodymod_terrain_timing_tagged",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, ADDRESS)) : null;
         profileCall = System.getenv("BLOODYMOD_FRAME_PROFILE") == null ? null : bind(exports,
             "bloodymod_frame_profile", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS));
     }
@@ -285,7 +285,7 @@ public final class BloodSurface implements GpuSurface {
     private void applyConfiguration(Configuration desired) throws Throwable {
         if (timingRevision != 0 && configuration != null
             && (desired.width() != configuration.width() || desired.height() != configuration.height())) {
-            TerrainPassBenchmark.invalidateBlood("the framebuffer changed");
+            TerrainPassBenchmark.invalidate("the framebuffer changed");
         }
         int status = checked((int) resize.invokeExact(token, desired.width(), desired.height()), "resize");
         if (status == RECONFIGURE) {
@@ -316,9 +316,11 @@ public final class BloodSurface implements GpuSurface {
     public void present() {
         acquired = false;
         try {
+            long elapsedNs = 0;
+            long submittedNs = 0;
             long revision = terrainReadyRevision();
             if (timingRevision != 0 && timingRevision != revision) {
-                TerrainPassBenchmark.invalidateBlood("terrain readiness or revision changed");
+                TerrainPassBenchmark.invalidate("terrain readiness or revision changed");
             }
             if (terrainTiming != null && TerrainPassBenchmark.bloodEnabled()
                 && TerrainPassBenchmark.cameraReady() && stableTerrainForTiming(revision)) {
@@ -332,12 +334,16 @@ public final class BloodSurface implements GpuSurface {
                     }
                 }
                 try (var scratch = Arena.ofConfined()) {
-                    var elapsed = scratch.allocate(JAVA_LONG);
-                    int timingStatus = checked((int) terrainTiming.invokeExact(token, elapsed), "terrain timing");
+                    var result = scratch.allocate(3L * Long.BYTES, Long.BYTES);
+                    int timingStatus = checked((int) terrainTiming.invokeExact(token, System.nanoTime(), revision, result),
+                        "terrain timing");
                     if (timingStatus != SUCCESS) {
                         throw new IllegalStateException("Blood terrain timing returned " + timingStatus);
                     }
-                    TerrainPassBenchmark.sample(elapsed.get(JAVA_LONG, 0));
+                    if (result.get(JAVA_LONG, Long.BYTES) == revision) {
+                        submittedNs = result.get(JAVA_LONG, 0);
+                        elapsedNs = result.get(JAVA_LONG, 2L * Long.BYTES);
+                    }
                 }
             }
             int status = checked((int) present.invokeExact(token), "present");
@@ -348,7 +354,7 @@ public final class BloodSurface implements GpuSurface {
             }
             if (status == RECONFIGURE) {
                 if (timingRevision != 0) {
-                    TerrainPassBenchmark.invalidateBlood("the swapchain needed reconfiguration");
+                    TerrainPassBenchmark.invalidate("the swapchain needed reconfiguration");
                 }
                 suboptimal = true;
             } else if (status != SUCCESS) {
@@ -356,6 +362,9 @@ public final class BloodSurface implements GpuSurface {
             } else if (!presented) {
                 presented = true;
                 LOGGER.info("Blood presented its first Minecraft window frame");
+            }
+            if (status == SUCCESS && elapsedNs > 0) {
+                TerrainPassBenchmark.sample(elapsedNs, submittedNs);
             }
         } catch (Throwable failure) {
             fail(failure);
