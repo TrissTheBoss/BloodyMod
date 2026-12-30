@@ -1,0 +1,69 @@
+namespace bloodymod
+
+priv const ABI_VERSION: u32 = 1
+priv const OK: i32 = 0
+priv const BAD_INPUT: i32 = 1
+priv const BAD_HANDLE: i32 = 2
+priv const NO_CAPACITY: i32 = 3
+
+@repr(C)
+pub struct Frame {
+    pub size: u32
+    pub version: u32
+    pub sequence: u64
+    pub width: u32
+    pub height: u32
+}
+
+priv struct Renderer {
+    priv last_sequence: u64
+}
+
+@export("bloodymod_abi_version")
+pub fn abi_version() -> u32 { ABI_VERSION }
+
+@export("bloodymod_create")
+pub fn create(version: u32, mut handle: u64) -> i32 {
+    handle = 0
+    if version != ABI_VERSION { return BAD_INPUT }
+    match std.hot.try_box_new(Renderer { last_sequence: 0 }) {
+        .Ok(raw) => {
+            handle = raw
+            OK
+        },
+        .Err(_) => NO_CAPACITY,
+    }
+}
+
+@export("bloodymod_submit")
+pub fn submit(handle: u64, frame: Frame) -> i32 {
+    if frame.size != 24 || frame.version != ABI_VERSION { return BAD_INPUT }
+    if frame.width == 0 || frame.height == 0 { return BAD_INPUT }
+    std.hot.try_with_box_mut<Renderer, i32>(handle) { state =>
+        if frame.sequence <= state.last_sequence { return BAD_INPUT }
+        state.last_sequence = frame.sequence
+        OK
+    } ?? BAD_HANDLE
+}
+
+@export("bloodymod_destroy")
+pub fn destroy(handle: u64) -> i32 {
+    if std.hot.try_box_drop<Renderer>(handle) { return OK }
+    BAD_HANDLE
+}
+
+@export("bloodymod_probe_trap")
+pub fn probe_trap(divisor: u32) -> u32 { 1 / divisor }
+
+test "versioned frame and handle lifetime" {
+    let handle = 0u64
+    assert create(2, mut handle) == BAD_INPUT
+    assert handle == 0
+    assert create(1, mut handle) == OK
+    let frame = Frame { size: 24, version: 1, sequence: 1, width: 1280, height: 720 }
+    assert submit(handle, frame) == OK
+    assert submit(handle, frame) == BAD_INPUT
+    assert destroy(handle) == OK
+    assert destroy(handle) == BAD_HANDLE
+    assert submit(handle, frame) == BAD_HANDLE
+}

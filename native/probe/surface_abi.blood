@@ -1,0 +1,83 @@
+namespace vulkan_probe
+
+@export("bloodymod_surface_create")
+pub fn surface_create(window: u64, module: u64, shader_path: [u8], mut token: u64) -> i32 {
+    token = 0
+    if window == 0 || module == 0 || shader_path.len() == 0 || shader_path.len() > 4096 { return INVALID_SURFACE }
+    provide { std.Unsafe } {
+        provide { Loader, Vulkan, Wsi, Draw, Shaderc, std.mem.Arena, std.sys.Host } {
+            let file = std.ffi.CStr.from_bytes(shader_path) catch { std.Malformed { .. } => return INVALID_SURFACE }
+            let arena = std.arena.SlabArena.new()
+            defer std.arena.SlabArena.free(move arena)
+            match try open_window_renderer(mut arena, window, module, file) {
+                .Ok(renderer) => {
+                    match std.hot.try_box_new(move renderer) {
+                        .Ok(handle) => {
+                            token = handle
+                            0
+                        },
+                        .Err(unowned) => {
+                            close_window_renderer(move unowned)
+                            SURFACE_FAILURE
+                        },
+                    }
+                },
+                .Err(_) => SURFACE_FAILURE,
+            }
+        }
+    }
+}
+
+@export("bloodymod_surface_resize")
+pub fn surface_resize(token: u64, width: u32, height: u32) -> i32 {
+    if width == 0 || height == 0 { return RETRY_SURFACE }
+    provide { std.Unsafe } {
+        provide { Loader, Vulkan, Wsi, Draw } {
+            let .Some(window) = std.hot.try_box_take<WindowRenderer>(token) else { return INVALID_SURFACE }
+            let arena = std.arena.SlabArena.new()
+            defer std.arena.SlabArena.free(move arena)
+            let status = match try configure_window(mut arena, mut window, width, height) {
+                .Ok(_) => 0,
+                .Err(_) => SURFACE_FAILURE,
+            }
+            return_window(token, move window, status)
+        }
+    }
+}
+
+@export("bloodymod_surface_present")
+pub fn surface_present(token: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Loader, Vulkan, Wsi, Draw } {
+            let .Some(window) = std.hot.try_box_take<WindowRenderer>(token) else { return INVALID_SURFACE }
+            let arena = std.arena.SlabArena.new()
+            defer std.arena.SlabArena.free(move arena)
+            let status = if window.swapchain == 0 { RETRY_SURFACE } else {
+                match try render_present(mut arena, window) {
+                    .Ok(code) => code,
+                    .Err(_) => SURFACE_FAILURE,
+                }
+            }
+            return_window(token, move window, status)
+        }
+    }
+}
+
+@export("bloodymod_surface_destroy")
+pub fn surface_destroy(token: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Loader, Vulkan, Draw } {
+            let .Some(window) = std.hot.try_box_into_inner<WindowRenderer>(token) else { return INVALID_SURFACE }
+            close_window_renderer(move window)
+            0
+        }
+    }
+}
+
+priv fn return_window(token: u64, move window: WindowRenderer, status: i32) -> i32 needs { Loader, Vulkan, Draw } {
+    if std.hot.try_box_put(token, move window) is .Some(unowned) {
+        close_window_renderer(move unowned)
+        return INVALID_SURFACE
+    }
+    status
+}

@@ -1,0 +1,468 @@
+namespace vulkan_probe
+
+// Vulkan core records used by the Windows x64 probe. Address fields occupy one u64 ABI slot.
+
+@repr(C)
+@derive(Copy)
+priv struct ApplicationInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv application_name: u64
+    priv application_version: u32
+    priv engine_name: u64
+    priv engine_version: u32
+    priv api_version: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct QueueFamily {
+    priv flags: u32
+    priv count: u32
+    priv timestamp_bits: u32
+    priv granularity_width: u32
+    priv granularity_height: u32
+    priv granularity_depth: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct DeviceQueueInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv family: u32
+    priv count: u32
+    priv priorities: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct DeviceInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv queue_count: u32
+    priv queues: u64
+    priv layer_count: u32
+    priv layers: u64
+    priv extension_count: u32
+    priv extensions: u64
+    priv features: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct ShaderModuleInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv length: u64
+    priv code: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct PipelineLayoutInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv set_count: u32
+    priv sets: u64
+    priv push_count: u32
+    priv pushes: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct ShaderStage {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv stage: u32
+    priv module: u64
+    priv name: u64
+    priv specialization: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct VertexInput {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv binding_count: u32
+    priv bindings: u64
+    priv attribute_count: u32
+    priv attributes: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct InputAssembly {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv topology: u32
+    priv primitive_restart: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Rasterization {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv depth_clamp: u32
+    priv discard: u32
+    priv polygon_mode: u32
+    priv cull_mode: u32
+    priv front_face: u32
+    priv depth_bias: u32
+    priv bias_constant: f32
+    priv bias_clamp: f32
+    priv bias_slope: f32
+    priv line_width: f32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct GraphicsPipelineInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv stage_count: u32
+    priv stages: u64
+    priv vertex_input: u64
+    priv input_assembly: u64
+    priv tessellation: u64
+    priv viewport: u64
+    priv rasterization: u64
+    priv multisample: u64
+    priv depth_stencil: u64
+    priv blend: u64
+    priv dynamic: u64
+    priv layout: u64
+    priv render_pass: u64
+    priv subpass: u32
+    priv base_handle: u64
+    priv base_index: i32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Subpass {
+    priv flags: u32
+    priv bind_point: u32
+    priv input_count: u32
+    priv inputs: u64
+    priv color_count: u32
+    priv colors: u64
+    priv resolve: u64
+    priv depth_stencil: u64
+    priv preserve_count: u32
+    priv preserve: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct RenderPassInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv attachment_count: u32
+    priv attachments: u64
+    priv subpass_count: u32
+    priv subpasses: u64
+    priv dependency_count: u32
+    priv dependencies: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct FramebufferInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv render_pass: u64
+    priv attachment_count: u32
+    priv attachments: u64
+    priv width: u32
+    priv height: u32
+    priv layers: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct CommandPoolInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv family: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct CommandAllocateInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv pool: u64
+    priv level: u32
+    priv count: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct CommandBeginInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv inheritance: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct RenderPassBeginInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv pass: u64
+    priv framebuffer: u64
+    priv x: i32
+    priv y: i32
+    priv width: u32
+    priv height: u32
+    priv clear_count: u32
+    priv clear_values: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct SubmitInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv wait_count: u32
+    priv wait_semaphores: u64
+    priv wait_stages: u64
+    priv buffer_count: u32
+    priv buffers: u64
+    priv signal_count: u32
+    priv signal_semaphores: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Win32SurfaceInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv module: u64
+    priv window: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct SurfaceCapabilities {
+    priv min_images: u32
+    priv max_images: u32
+    priv width: u32
+    priv height: u32
+    priv min_width: u32
+    priv min_height: u32
+    priv max_width: u32
+    priv max_height: u32
+    priv max_layers: u32
+    priv transforms: u32
+    priv transform: u32
+    priv alpha: u32
+    priv usage: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct SurfaceFormat {
+    priv format: i32
+    priv color_space: i32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct SwapchainInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv surface: u64
+    priv min_images: u32
+    priv format: i32
+    priv color_space: i32
+    priv width: u32
+    priv height: u32
+    priv layers: u32
+    priv usage: u32
+    priv sharing: u32
+    priv family_count: u32
+    priv families: u64
+    priv transform: u32
+    priv alpha: u32
+    priv mode: u32
+    priv clipped: u32
+    priv old_swapchain: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Attachment {
+    priv flags: u32
+    priv format: i32
+    priv samples: u32
+    priv load: i32
+    priv store: i32
+    priv stencil_load: i32
+    priv stencil_store: i32
+    priv initial_layout: i32
+    priv final_layout: i32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct AttachmentReference {
+    priv index: u32
+    priv layout: i32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct ImageViewInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv image: u64
+    priv view_type: i32
+    priv format: i32
+    priv r: i32
+    priv g: i32
+    priv b: i32
+    priv a: i32
+    priv aspect: u32
+    priv base_mip: u32
+    priv levels: u32
+    priv base_layer: u32
+    priv layers: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct FenceInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct PresentInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv wait_count: u32
+    priv waits: u64
+    priv swapchain_count: u32
+    priv swapchains: u64
+    priv image_indices: u64
+    priv results: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct ViewportInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv viewport_count: u32
+    priv viewports: u64
+    priv scissor_count: u32
+    priv scissors: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Viewport {
+    priv x: f32
+    priv y: f32
+    priv width: f32
+    priv height: f32
+    priv min_depth: f32
+    priv max_depth: f32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Rect {
+    priv x: i32
+    priv y: i32
+    priv width: u32
+    priv height: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Multisample {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv samples: u32
+    priv sample_shading: u32
+    priv min_shading: f32
+    priv sample_mask: u64
+    priv alpha_coverage: u32
+    priv alpha_one: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct BlendAttachment {
+    priv enable: u32
+    priv src_color: i32
+    priv dst_color: i32
+    priv color_op: i32
+    priv src_alpha: i32
+    priv dst_alpha: i32
+    priv alpha_op: i32
+    priv write_mask: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct BlendInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv logic_enable: u32
+    priv logic_op: i32
+    priv count: u32
+    priv attachments: u64
+    priv red: f32
+    priv green: f32
+    priv blue: f32
+    priv alpha: f32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct ClearColor {
+    priv red: f32
+    priv green: f32
+    priv blue: f32
+    priv alpha: f32
+}
+
+test "Windows x64 Vulkan record layout matches Khronos headers" {
+    assert std.mem.size_of<ApplicationInfo>() == 48
+    assert std.mem.size_of<InstanceCreateInfo>() == 64
+    assert std.mem.size_of<QueueFamily>() == 24
+    assert std.mem.size_of<GraphicsPipelineInfo>() == 144
+    assert std.mem.size_of<Win32SurfaceInfo>() == 40
+    assert std.mem.size_of<SwapchainInfo>() == 104
+    assert std.mem.size_of<PresentInfo>() == 64
+    assert std.mem.align_of<GraphicsPipelineInfo>() == 8
+    assert std.mem.align_of<SwapchainInfo>() == 8
+    assert std.mem.align_of<PresentInfo>() == 8
+}

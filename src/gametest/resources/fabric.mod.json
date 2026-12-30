@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "bloodymod-gametest",
+  "version": "0.1.0",
+  "environment": "client",
+  "entrypoints": {
+    "fabric-client-gametest": ["dev.bloodymod.client.SurfaceLifecycleTest"]
+  },
+  "depends": {
+    "bloodymod": "0.1.0"
+  }
+}

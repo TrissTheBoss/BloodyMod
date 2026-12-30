@@ -1,0 +1,7 @@
+Package {
+    name: "bloodymod"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["bloodymod_abi_version", "bloodymod_create", "bloodymod_submit", "bloodymod_destroy", "bloodymod_probe_trap"]
+    }
+}

@@ -1,0 +1,266 @@
+namespace vulkan_probe
+
+@derive(Copy)
+priv struct Device {
+    priv handle: u64
+    priv resolver: u64
+}
+
+@derive(Copy)
+priv enum DrawError {
+    MissingProc
+    FailedCall
+    NoGraphicsQueue
+    InvalidShader
+}
+
+priv struct ColorTarget {
+    priv fragment: u64
+    priv width: u32
+    priv height: u32
+}
+
+priv fn required(address: u64) -> u64 fails { DrawError } {
+    if address == 0 { fail .MissingProc }
+    address
+}
+
+priv fn check(status: i32) fails { DrawError } {
+    if status != 0 { fail .FailedCall }
+}
+
+priv fn copy_to_arena<T: Copy>(mut arena: std.arena.SlabArena, move value: T) -> u64 needs { std.Unsafe } {
+    let address = arena.alloc_bytes(std.mem.size_of<T>(), std.mem.align_of<T>())
+    std.ffi.MutPtr.from_raw<T>(address).write(move value)
+    address
+}
+
+priv extern service Draw {
+    @indirect fn queue_families(address: u64, physical: u64, mut count: u32, families: u64)
+    @indirect fn create(address: u64, owner: u64, info: u64, allocator: u64, mut object: u64) -> i32
+    @indirect fn destroy_device(address: u64, device: u64, allocator: u64)
+    @indirect fn destroy(address: u64, device: u64, object: u64, allocator: u64)
+    @indirect fn queue(address: u64, device: u64, family: u32, index: u32, mut queue: u64)
+    @indirect fn allocate(address: u64, device: u64, info: u64, mut command: u64) -> i32
+    @indirect fn pipeline(address: u64, device: u64, cache: u64, count: u32, info: u64, allocator: u64, mut pipeline: u64) -> i32
+    @indirect fn begin(address: u64, command: u64, info: u64) -> i32
+    @indirect fn begin_pass(address: u64, command: u64, info: u64, contents: u32)
+    @indirect fn bind(address: u64, command: u64, bind_point: u32, pipeline: u64)
+    @indirect fn draw(address: u64, command: u64, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32)
+    @indirect fn end_pass(address: u64, command: u64)
+    @indirect fn end(address: u64, command: u64) -> i32
+    @indirect fn submit(address: u64, queue: u64, count: u32, info: u64, fence: u64) -> i32
+    @indirect fn wait_idle(address: u64, queue: u64) -> i32
+}
+
+priv fn device_proc(device: Device, name: std.ffi.CStr) -> u64 needs { Vulkan } fails { DrawError } {
+    required(Vulkan.proc(device.resolver, device.handle, name))?
+}
+
+priv fn device_create(device: Device, address: u64, info: u64) -> u64 needs { Draw } fails { DrawError } {
+    let handle = 0u64
+    check(Draw.create(address, device.handle, info, 0, mut handle))?
+    required(handle)?
+}
+
+priv fn choose_queue(mut arena: std.arena.SlabArena, physical: u64, query: u64, surface: Option<(u64, u64)>) -> u32
+    needs { Draw, Wsi, std.Unsafe } fails { DrawError } {
+    let count = 0u32
+    Draw.queue_families(query, physical, mut count, 0)
+    if count == 0 || count > 256 { fail .NoGraphicsQueue }
+    let address = arena.alloc_bytes(count.to_u64() * std.mem.size_of<QueueFamily>(), std.mem.align_of<QueueFamily>())
+    Draw.queue_families(query, physical, mut count, address)
+    let families = std.ffi.Ptr.from_raw<QueueFamily>(address)
+    for i in 0..count.to_u64() {
+        let family = families.read_at(i)
+        if family.count == 0 || (family.flags & 1) == 0 { continue }
+        if surface is .Some((query_surface, handle)) {
+            let supported = 0u32
+            check(Wsi.surface_support(query_surface, physical, i.to_u32(), handle, mut supported))?
+            if supported == 0 { continue }
+        }
+        return i.to_u32()
+    }
+    fail .NoGraphicsQueue
+}
+
+priv fn draw_probe(mut arena: std.arena.SlabArena, resolver: u64, instance: u64, enumerate: u64, count: u32, shader_path: str)
+    needs { Loader, Vulkan, Shaderc, Draw, Wsi, std.Unsafe, std.mem.Arena, std.sys.Stdio } fails { DrawError } {
+    if count > 32 { fail .FailedCall }
+    let actual_count = count
+    let list = arena.alloc_bytes(count.to_u64() * 8, 8)
+    check(Vulkan.physical_devices(enumerate, instance, mut actual_count, list))?
+    if actual_count == 0 { fail .FailedCall }
+    let physical = std.ffi.Ptr.from_raw<u64>(list).read()
+    let queue_families = required(Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceQueueFamilyProperties"))?
+    let family = choose_queue(mut arena, physical, queue_families, .None)?
+    let priority = copy_to_arena(mut arena, 1.0f32)
+    let queue_info = copy_to_arena(mut arena, DeviceQueueInfo {
+        structure_type: 2, next: 0, flags: 0, family: family, count: 1, priorities: priority,
+    })
+    let device_info = copy_to_arena(mut arena, DeviceInfo {
+        structure_type: 3, next: 0, flags: 0, queue_count: 1, queues: queue_info,
+        layer_count: 0, layers: 0, extension_count: 0, extensions: 0, features: 0,
+    })
+    let create_device = required(Vulkan.proc(resolver, instance, c"vkCreateDevice"))?
+    let destroy_device = required(Vulkan.proc(resolver, instance, c"vkDestroyDevice"))?
+    let device_resolver = required(Vulkan.proc(resolver, instance, c"vkGetDeviceProcAddr"))?
+    let handle = 0u64
+    check(Draw.create(create_device, physical, device_info, 0, mut handle))?
+    defer Draw.destroy_device(destroy_device, handle, 0)
+    let device = Device { handle: handle, resolver: device_resolver }
+    let get_queue = device_proc(device, c"vkGetDeviceQueue")?
+    let queue = 0u64
+    Draw.queue(get_queue, handle, family, 0, mut queue)
+    let _ = required(queue)?
+    let shader_destroy = device_proc(device, c"vkDestroyShaderModule")?
+    let file = std.ffi.CStr.from_str(shader_path) catch { std.Malformed { .. } => fail .InvalidShader }
+    let (vertex, fragment) = verify_shaders(mut arena, device, file)?
+    defer Draw.destroy(shader_destroy, handle, vertex, 0)
+    defer Draw.destroy(shader_destroy, handle, fragment, 0)
+    submit_triangle(mut arena, device, family, queue, vertex)?
+}
+
+priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64, layout: u64, shader: u64, target: Option<ColorTarget>) -> u64
+    needs { Vulkan, Draw, std.Unsafe } fails { DrawError } {
+    let stages = arena.alloc_bytes(2 * std.mem.size_of<ShaderStage>(), std.mem.align_of<ShaderStage>())
+    let stage_list = std.ffi.MutPtr.from_raw<ShaderStage>(stages)
+    stage_list.write(ShaderStage {
+        structure_type: 18, next: 0, flags: 0, stage: 1, module: shader,
+        name: std.ffi.CStr.as_ptr(c"main"), specialization: 0,
+    })
+    let input = copy_to_arena(mut arena, VertexInput {
+        structure_type: 19, next: 0, flags: 0, binding_count: 0, bindings: 0,
+        attribute_count: 0, attributes: 0,
+    })
+    let assembly = copy_to_arena(mut arena, InputAssembly {
+        structure_type: 20, next: 0, flags: 0, topology: 3, primitive_restart: 0,
+    })
+    let viewport = 0u64
+    let multisample = 0u64
+    let blend = 0u64
+    let stage_count = 1u32
+    if target is .Some(color) {
+        stage_count = 2
+        stage_list.write_at(1, ShaderStage {
+            structure_type: 18, next: 0, flags: 0, stage: 16, module: color.fragment,
+            name: std.ffi.CStr.as_ptr(c"main"), specialization: 0,
+        })
+        let view = copy_to_arena(mut arena, Viewport {
+            x: 0.0, y: 0.0, width: color.width.to_f32(), height: color.height.to_f32(),
+            min_depth: 0.0, max_depth: 1.0,
+        })
+        let scissor = copy_to_arena(mut arena, Rect { x: 0, y: 0, width: color.width, height: color.height })
+        viewport = copy_to_arena(mut arena, ViewportInfo {
+            structure_type: 22, next: 0, flags: 0, viewport_count: 1, viewports: view,
+            scissor_count: 1, scissors: scissor,
+        })
+        multisample = copy_to_arena(mut arena, Multisample {
+            structure_type: 24, next: 0, flags: 0, samples: 1, sample_shading: 0,
+            min_shading: 0.0, sample_mask: 0, alpha_coverage: 0, alpha_one: 0,
+        })
+        let attachment = copy_to_arena(mut arena, BlendAttachment {
+            enable: 0, src_color: 1, dst_color: 0, color_op: 0, src_alpha: 1, dst_alpha: 0, alpha_op: 0, write_mask: 15,
+        })
+        blend = copy_to_arena(mut arena, BlendInfo {
+            structure_type: 26, next: 0, flags: 0, logic_enable: 0, logic_op: 0, count: 1,
+            attachments: attachment, red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0,
+        })
+    }
+    let rasterization = copy_to_arena(mut arena, Rasterization {
+        structure_type: 23, next: 0, flags: 0, depth_clamp: 0, discard: 2 - stage_count,
+        polygon_mode: 0, cull_mode: 0, front_face: 0, depth_bias: 0,
+        bias_constant: 0.0, bias_clamp: 0.0, bias_slope: 0.0, line_width: 1.0,
+    })
+    let info = copy_to_arena(mut arena, GraphicsPipelineInfo {
+        structure_type: 28, next: 0, flags: 0, stage_count: stage_count, stages: stages,
+        vertex_input: input, input_assembly: assembly, tessellation: 0, viewport: viewport,
+        rasterization: rasterization, multisample: multisample, depth_stencil: 0, blend: blend, dynamic: 0,
+        layout: layout, render_pass: pass, subpass: 0, base_handle: 0, base_index: -1,
+    })
+    let create = device_proc(device, c"vkCreateGraphicsPipelines")?
+    let pipeline = 0u64
+    check(Draw.pipeline(create, device.handle, 0, 1, info, 0, mut pipeline))?
+    required(pipeline)?
+}
+
+priv fn submit_triangle(mut arena: std.arena.SlabArena, device: Device, family: u32, queue: u64, shader: u64)
+    needs { Vulkan, Draw, std.Unsafe, std.sys.Stdio } fails { DrawError } {
+    let subpass = copy_to_arena(mut arena, Subpass {
+        flags: 0, bind_point: 0, input_count: 0, inputs: 0, color_count: 0, colors: 0,
+        resolve: 0, depth_stencil: 0, preserve_count: 0, preserve: 0,
+    })
+    let pass_info = copy_to_arena(mut arena, RenderPassInfo {
+        structure_type: 38, next: 0, flags: 0, attachment_count: 0, attachments: 0,
+        subpass_count: 1, subpasses: subpass, dependency_count: 0, dependencies: 0,
+    })
+    let destroy_pass = device_proc(device, c"vkDestroyRenderPass")?
+    let pass = device_create(device, device_proc(device, c"vkCreateRenderPass")?, pass_info)?
+    defer Draw.destroy(destroy_pass, device.handle, pass, 0)
+
+    let framebuffer_info = copy_to_arena(mut arena, FramebufferInfo {
+        structure_type: 37, next: 0, flags: 0, render_pass: pass, attachment_count: 0,
+        attachments: 0, width: 1, height: 1, layers: 1,
+    })
+    let destroy_framebuffer = device_proc(device, c"vkDestroyFramebuffer")?
+    let framebuffer = device_create(device, device_proc(device, c"vkCreateFramebuffer")?, framebuffer_info)?
+    defer Draw.destroy(destroy_framebuffer, device.handle, framebuffer, 0)
+
+    let layout_info = copy_to_arena(mut arena, PipelineLayoutInfo {
+        structure_type: 30, next: 0, flags: 0, set_count: 0, sets: 0, push_count: 0, pushes: 0,
+    })
+    let destroy_layout = device_proc(device, c"vkDestroyPipelineLayout")?
+    let layout = device_create(device, device_proc(device, c"vkCreatePipelineLayout")?, layout_info)?
+    defer Draw.destroy(destroy_layout, device.handle, layout, 0)
+    let destroy_pipeline = device_proc(device, c"vkDestroyPipeline")?
+    let pipeline = make_pipeline(mut arena, device, pass, layout, shader, .None)?
+    defer Draw.destroy(destroy_pipeline, device.handle, pipeline, 0)
+
+    let pool_info = copy_to_arena(mut arena, CommandPoolInfo {
+        structure_type: 39, next: 0, flags: 0, family: family,
+    })
+    let destroy_pool = device_proc(device, c"vkDestroyCommandPool")?
+    let pool = device_create(device, device_proc(device, c"vkCreateCommandPool")?, pool_info)?
+    defer Draw.destroy(destroy_pool, device.handle, pool, 0)
+    let allocate_info = copy_to_arena(mut arena, CommandAllocateInfo {
+        structure_type: 40, next: 0, pool: pool, level: 0, count: 1,
+    })
+    let allocate = device_proc(device, c"vkAllocateCommandBuffers")?
+    let command = 0u64
+    check(Draw.allocate(allocate, device.handle, allocate_info, mut command))?
+    record_triangle(mut arena, device, command, RenderPassBeginInfo {
+        structure_type: 43, next: 0, pass: pass, framebuffer: framebuffer, x: 0, y: 0,
+        width: 1, height: 1, clear_count: 0, clear_values: 0,
+    }, pipeline)?
+
+    let buffers = copy_to_arena(mut arena, move command)
+    let info = copy_to_arena(mut arena, SubmitInfo {
+        structure_type: 4, next: 0, wait_count: 0, wait_semaphores: 0, wait_stages: 0,
+        buffer_count: 1, buffers: buffers, signal_count: 0, signal_semaphores: 0,
+    })
+    let submit = device_proc(device, c"vkQueueSubmit")?
+    let idle = device_proc(device, c"vkQueueWaitIdle")?
+    check(Draw.submit(submit, queue, 1, info, 0))?
+    check(Draw.wait_idle(idle, queue))?
+    std.sys.Stdio.eprintln("Vulkan triangle draw submitted and queue completed (rasterizer discard)")
+}
+
+priv fn record_triangle(mut arena: std.arena.SlabArena, device: Device, command: u64, move render: RenderPassBeginInfo, pipeline: u64)
+    needs { Vulkan, Draw, std.Unsafe } fails { DrawError } {
+    let begin_info = copy_to_arena(mut arena, CommandBeginInfo {
+        structure_type: 42, next: 0, flags: 1, inheritance: 0,
+    })
+    let pass_info = copy_to_arena(mut arena, move render)
+    let begin = device_proc(device, c"vkBeginCommandBuffer")?
+    let begin_pass = device_proc(device, c"vkCmdBeginRenderPass")?
+    let bind = device_proc(device, c"vkCmdBindPipeline")?
+    let draw = device_proc(device, c"vkCmdDraw")?
+    let end_pass = device_proc(device, c"vkCmdEndRenderPass")?
+    let end = device_proc(device, c"vkEndCommandBuffer")?
+    check(Draw.begin(begin, command, begin_info))?
+    Draw.begin_pass(begin_pass, command, pass_info, 0)
+    Draw.bind(bind, command, 0, pipeline)
+    Draw.draw(draw, command, 3, 1, 0, 0)
+    Draw.end_pass(end_pass, command)
+    check(Draw.end(end, command))?
+}

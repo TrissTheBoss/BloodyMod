@@ -1,0 +1,203 @@
+namespace vulkan_probe
+
+priv const OUT_OF_DATE: i32 = -1000001004
+priv const SUBOPTIMAL: i32 = 1000001003
+priv const RETRY_SURFACE: i32 = 1
+priv const SURFACE_FAILURE: i32 = 2
+priv const INVALID_SURFACE: i32 = 3
+
+priv extern service Wsi {
+    @indirect fn surface_support(address: u64, physical: u64, family: u32, surface: u64, mut supported: u32) -> i32
+    @indirect fn capabilities(address: u64, physical: u64, surface: u64, output: u64) -> i32
+    @indirect fn formats(address: u64, physical: u64, surface: u64, mut count: u32, output: u64) -> i32
+    @indirect fn images(address: u64, device: u64, swapchain: u64, mut count: u32, output: u64) -> i32
+    @indirect fn acquire(address: u64, device: u64, swapchain: u64, timeout: u64, semaphore: u64, fence: u64, mut index: u32) -> i32
+    @indirect fn fence_wait(address: u64, device: u64, count: u32, fences: u64, all: u32, timeout: u64) -> i32
+    @indirect fn present(address: u64, queue: u64, info: u64) -> i32
+}
+
+priv struct WindowRenderer {
+    priv library: u64
+    priv resolver: u64
+    priv instance: u64
+    priv surface: u64
+    priv physical: u64
+    priv device: Device
+    priv queue: u64
+    priv family: u32
+    priv vertex: u64
+    priv fragment: u64
+    priv swapchain: u64
+    priv width: u32
+    priv height: u32
+    priv format: i32
+    priv pass: u64
+    priv layout: u64
+    priv pipeline: u64
+}
+
+priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module: u64, shader_path: std.ffi.CStr) -> WindowRenderer
+    needs { Loader, Vulkan, Draw, Wsi, Shaderc, std.Unsafe, std.mem.Arena, std.sys.Stdio } fails { DrawError } {
+    let library = required(Loader.open(c"vulkan-1.dll", 0, 0x800))?
+    errdefer { let _ = Loader.close(library) }
+    let resolver = required(Loader.symbol(library, c"vkGetInstanceProcAddr"))?
+    let create_instance = required(Vulkan.proc(resolver, 0, c"vkCreateInstance"))?
+    let extensions = arena.alloc_bytes(16, 8)
+    let names = std.ffi.MutPtr.from_raw<u64>(extensions)
+    names.write_at(0, std.ffi.CStr.as_ptr(c"VK_KHR_surface"))
+    names.write_at(1, std.ffi.CStr.as_ptr(c"VK_KHR_win32_surface"))
+    let application = copy_to_arena(mut arena, ApplicationInfo {
+        structure_type: 0, next: 0, application_name: std.ffi.CStr.as_ptr(c"BloodyMod window probe"),
+        application_version: 0, engine_name: 0, engine_version: 0, api_version: (1 << 22) | (2 << 12),
+    })
+    let info = InstanceCreateInfo {
+        structure_type: 1, next: 0, flags: 0, application_info: application,
+        layer_count: 0, layers: 0, extension_count: 2, extensions: extensions,
+    }
+    let instance = 0u64
+    check(Vulkan.create(create_instance, info, 0, mut instance))?
+    let destroy_instance = required(Vulkan.proc(resolver, instance, c"vkDestroyInstance"))?
+    errdefer Vulkan.destroy(destroy_instance, instance, 0)
+    let create_surface = required(Vulkan.proc(resolver, instance, c"vkCreateWin32SurfaceKHR"))?
+    let destroy_surface = required(Vulkan.proc(resolver, instance, c"vkDestroySurfaceKHR"))?
+    let surface_info = copy_to_arena(mut arena, Win32SurfaceInfo {
+        structure_type: 1000009000, next: 0, flags: 0, module: module, window: window,
+    })
+    let surface = 0u64
+    check(Draw.create(create_surface, instance, surface_info, 0, mut surface))?
+    errdefer Draw.destroy(destroy_surface, instance, surface, 0)
+
+    let enumerate = required(Vulkan.proc(resolver, instance, c"vkEnumeratePhysicalDevices"))?
+    let queue_families = required(Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceQueueFamilyProperties"))?
+    let surface_support = required(Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceSurfaceSupportKHR"))?
+    let count = 0u32
+    check(Vulkan.physical_devices(enumerate, instance, mut count, 0))?
+    if count == 0 || count > 32 { fail .FailedCall }
+    let devices = arena.alloc_bytes(count.to_u64() * 8, 8)
+    check(Vulkan.physical_devices(enumerate, instance, mut count, devices))?
+    if count == 0 { fail .FailedCall }
+    let physical = std.ffi.Ptr.from_raw<u64>(devices).read()
+    let family = choose_queue(mut arena, physical, queue_families, .Some((surface_support, surface)))?
+    let priority = copy_to_arena(mut arena, 1.0f32)
+    let queue_info = copy_to_arena(mut arena, DeviceQueueInfo {
+        structure_type: 2, next: 0, flags: 0, family: family, count: 1, priorities: priority,
+    })
+    let extension = copy_to_arena(mut arena, std.ffi.CStr.as_ptr(c"VK_KHR_swapchain"))
+    let device_info = copy_to_arena(mut arena, DeviceInfo {
+        structure_type: 3, next: 0, flags: 0, queue_count: 1, queues: queue_info,
+        layer_count: 0, layers: 0, extension_count: 1, extensions: extension, features: 0,
+    })
+    let create_device = required(Vulkan.proc(resolver, instance, c"vkCreateDevice"))?
+    let destroy_device = required(Vulkan.proc(resolver, instance, c"vkDestroyDevice"))?
+    let device_resolver = required(Vulkan.proc(resolver, instance, c"vkGetDeviceProcAddr"))?
+    let handle = 0u64
+    check(Draw.create(create_device, physical, device_info, 0, mut handle))?
+    errdefer Draw.destroy_device(destroy_device, handle, 0)
+    let device = Device { handle: handle, resolver: device_resolver }
+    let get_queue = device_proc(device, c"vkGetDeviceQueue")?
+    let queue = 0u64
+    Draw.queue(get_queue, handle, family, 0, mut queue)
+    let _ = required(queue)?
+    let (vertex, fragment) = verify_shaders(mut arena, device, shader_path)?
+    WindowRenderer {
+        library: library, resolver: resolver, instance: instance, surface: surface, physical: physical,
+        device: device, queue: queue, family: family, vertex: vertex, fragment: fragment,
+        swapchain: 0, width: 0, height: 0, format: 0, pass: 0, layout: 0, pipeline: 0,
+    }
+}
+
+priv fn drop_device_object(device: Device, name: std.ffi.CStr, object: u64) needs { Vulkan, Draw } {
+    if object == 0 { return }
+    let address = Vulkan.proc(device.resolver, device.handle, name)
+    if address != 0 { Draw.destroy(address, device.handle, object, 0) }
+}
+
+priv fn drop_swapchain(mut window: WindowRenderer) needs { Vulkan, Draw } {
+    drop_device_object(window.device, c"vkDestroyPipeline", window.pipeline)
+    drop_device_object(window.device, c"vkDestroyPipelineLayout", window.layout)
+    drop_device_object(window.device, c"vkDestroyRenderPass", window.pass)
+    drop_device_object(window.device, c"vkDestroySwapchainKHR", window.swapchain)
+    window.swapchain = 0
+    window.pipeline = 0
+    window.layout = 0
+    window.pass = 0
+}
+
+priv fn close_window_renderer(move window: WindowRenderer) needs { Vulkan, Draw, Loader } {
+    drop_swapchain(mut window)
+    drop_device_object(window.device, c"vkDestroyShaderModule", window.fragment)
+    drop_device_object(window.device, c"vkDestroyShaderModule", window.vertex)
+    let destroy_device = Vulkan.proc(window.resolver, window.instance, c"vkDestroyDevice")
+    let destroy_surface = Vulkan.proc(window.resolver, window.instance, c"vkDestroySurfaceKHR")
+    let destroy_instance = Vulkan.proc(window.resolver, window.instance, c"vkDestroyInstance")
+    Draw.destroy_device(destroy_device, window.device.handle, 0)
+    Draw.destroy(destroy_surface, window.instance, window.surface, 0)
+    Vulkan.destroy(destroy_instance, window.instance, 0)
+    let _ = Loader.close(window.library)
+}
+
+priv fn surface_format(mut arena: std.arena.SlabArena, window: WindowRenderer) -> SurfaceFormat
+    needs { Vulkan, Wsi, std.Unsafe } fails { DrawError } {
+    let query = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceSurfaceFormatsKHR"))?
+    let count = 0u32
+    check(Wsi.formats(query, window.physical, window.surface, mut count, 0))?
+    if count == 0 || count > 256 { fail .FailedCall }
+    let address = arena.alloc_bytes(count.to_u64() * std.mem.size_of<SurfaceFormat>(), std.mem.align_of<SurfaceFormat>())
+    check(Wsi.formats(query, window.physical, window.surface, mut count, address))?
+    let formats = std.ffi.Ptr.from_raw<SurfaceFormat>(address)
+    for i in 0..count.to_u64() {
+        let candidate = formats.read_at(i)
+        if candidate.color_space == 0 && (candidate.format == 44 || candidate.format == 50) { return candidate }
+    }
+    fail .FailedCall
+}
+
+priv fn configure_window(mut arena: std.arena.SlabArena, mut window: WindowRenderer, width: u32, height: u32)
+    needs { Vulkan, Wsi, Draw, std.Unsafe } fails { DrawError } {
+    let caps_address = arena.alloc_bytes(std.mem.size_of<SurfaceCapabilities>(), std.mem.align_of<SurfaceCapabilities>())
+    let caps_proc = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))?
+    check(Wsi.capabilities(caps_proc, window.physical, window.surface, caps_address))?
+    let caps = std.ffi.Ptr.from_raw<SurfaceCapabilities>(caps_address).read()
+    let w = if caps.width == std.u32.MAX { std.num.clamp(width, caps.min_width, caps.max_width) } else { caps.width }
+    let h = if caps.height == std.u32.MAX { std.num.clamp(height, caps.min_height, caps.max_height) } else { caps.height }
+    if w == 0 || h == 0 || (caps.usage & 16) == 0 || (caps.alpha & 1) == 0 { fail .FailedCall }
+    let format = surface_format(mut arena, window)?
+    drop_swapchain(mut window)
+    errdefer drop_swapchain(mut window)
+    let images = if caps.max_images != 0 && caps.min_images >= caps.max_images { caps.min_images } else { caps.min_images + 1 }
+    let swapchain_info = copy_to_arena(mut arena, SwapchainInfo {
+        structure_type: 1000001000, next: 0, flags: 0, surface: window.surface, min_images: images,
+        format: format.format, color_space: format.color_space, width: w, height: h,
+        layers: 1, usage: 16, sharing: 0, family_count: 0, families: 0,
+        transform: caps.transform, alpha: 1, mode: 2, clipped: 1, old_swapchain: 0,
+    })
+    window.swapchain = device_create(window.device, device_proc(window.device, c"vkCreateSwapchainKHR")?, swapchain_info)?
+    window.width = w
+    window.height = h
+    window.format = format.format
+    build_color_pipeline(mut arena, mut window)?
+}
+
+priv fn build_color_pipeline(mut arena: std.arena.SlabArena, mut window: WindowRenderer)
+    needs { Vulkan, Draw, std.Unsafe } fails { DrawError } {
+    let attachment = copy_to_arena(mut arena, Attachment {
+        flags: 0, format: window.format, samples: 1, load: 1, store: 0, stencil_load: 2, stencil_store: 1,
+        initial_layout: 0, final_layout: 1000001002,
+    })
+    let color = copy_to_arena(mut arena, AttachmentReference { index: 0, layout: 2 })
+    let subpass = copy_to_arena(mut arena, Subpass {
+        flags: 0, bind_point: 0, input_count: 0, inputs: 0, color_count: 1, colors: color,
+        resolve: 0, depth_stencil: 0, preserve_count: 0, preserve: 0,
+    })
+    let info = copy_to_arena(mut arena, RenderPassInfo {
+        structure_type: 38, next: 0, flags: 0, attachment_count: 1, attachments: attachment,
+        subpass_count: 1, subpasses: subpass, dependency_count: 0, dependencies: 0,
+    })
+    window.pass = device_create(window.device, device_proc(window.device, c"vkCreateRenderPass")?, info)?
+    let layout_info = copy_to_arena(mut arena, PipelineLayoutInfo {
+        structure_type: 30, next: 0, flags: 0, set_count: 0, sets: 0, push_count: 0, pushes: 0,
+    })
+    window.layout = device_create(window.device, device_proc(window.device, c"vkCreatePipelineLayout")?, layout_info)?
+    window.pipeline = make_pipeline(mut arena, window.device, window.pass, window.layout, window.vertex,
+        .Some(ColorTarget { fragment: window.fragment, width: window.width, height: window.height }))?
+}

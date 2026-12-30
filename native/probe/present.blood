@@ -1,0 +1,87 @@
+namespace vulkan_probe
+
+priv fn render_present(mut arena: std.arena.SlabArena, window: WindowRenderer) -> i32
+    needs { Vulkan, Wsi, Draw, std.Unsafe } fails { DrawError } {
+    let device = window.device
+    let images_proc = device_proc(device, c"vkGetSwapchainImagesKHR")?
+    let acquire = device_proc(device, c"vkAcquireNextImageKHR")?
+    let wait = device_proc(device, c"vkWaitForFences")?
+    let present = device_proc(device, c"vkQueuePresentKHR")?
+    let idle = device_proc(device, c"vkQueueWaitIdle")?
+
+    let count = 0u32
+    check(Wsi.images(images_proc, device.handle, window.swapchain, mut count, 0))?
+    if count == 0 || count > 32 { fail .FailedCall }
+    let images = arena.alloc_bytes(count.to_u64() * 8, 8)
+    check(Wsi.images(images_proc, device.handle, window.swapchain, mut count, images))?
+    let fence_info = copy_to_arena(mut arena, FenceInfo { structure_type: 8, next: 0, flags: 0 })
+    let fence = device_create(device, device_proc(device, c"vkCreateFence")?, fence_info)?
+    defer drop_device_object(device, c"vkDestroyFence", fence)
+    let index = 0u32
+    // A finite timeout also supports surfaces whose forward progress depends on the window system.
+    let acquired = Wsi.acquire(acquire, device.handle, window.swapchain, 1_000_000_000, 0, fence, mut index)
+    if acquired == OUT_OF_DATE || acquired == 2 { return RETRY_SURFACE }
+    if acquired != SUBOPTIMAL { check(acquired)? }
+    let fences = copy_to_arena(mut arena, move fence)
+    check(Wsi.fence_wait(wait, device.handle, 1, fences, 1, std.u64.MAX))?
+    if index >= count { fail .FailedCall }
+    let image = std.ffi.Ptr.from_raw<u64>(images).read_at(index.to_u64())
+
+    render_to_image(mut arena, window, image, idle)?
+
+    let swapchain = window.swapchain
+    let swaps = copy_to_arena(mut arena, move swapchain)
+    let indices = copy_to_arena(mut arena, move index)
+    let info = copy_to_arena(mut arena, PresentInfo {
+        structure_type: 1000001001, next: 0, wait_count: 0, waits: 0,
+        swapchain_count: 1, swapchains: swaps, image_indices: indices, results: 0,
+    })
+    let presented = Wsi.present(present, window.queue, info)
+    check(Draw.wait_idle(idle, window.queue))?
+    if presented == OUT_OF_DATE || presented == SUBOPTIMAL { return RETRY_SURFACE }
+    check(presented)?
+    if acquired == SUBOPTIMAL { return RETRY_SURFACE }
+    0
+}
+
+priv fn render_to_image(mut arena: std.arena.SlabArena, window: WindowRenderer, image: u64, idle: u64)
+    needs { Vulkan, Draw, std.Unsafe } fails { DrawError } {
+    let device = window.device
+    let view_info = copy_to_arena(mut arena, ImageViewInfo {
+        structure_type: 15, next: 0, flags: 0, image: image, view_type: 1, format: window.format,
+        r: 0, g: 0, b: 0, a: 0, aspect: 1, base_mip: 0, levels: 1, base_layer: 0, layers: 1,
+    })
+    let view = device_create(device, device_proc(device, c"vkCreateImageView")?, view_info)?
+    defer drop_device_object(device, c"vkDestroyImageView", view)
+    let views = copy_to_arena(mut arena, move view)
+    let framebuffer_info = copy_to_arena(mut arena, FramebufferInfo {
+        structure_type: 37, next: 0, flags: 0, render_pass: window.pass, attachment_count: 1,
+        attachments: views, width: window.width, height: window.height, layers: 1,
+    })
+    let framebuffer = device_create(device, device_proc(device, c"vkCreateFramebuffer")?, framebuffer_info)?
+    defer drop_device_object(device, c"vkDestroyFramebuffer", framebuffer)
+    let pool_info = copy_to_arena(mut arena, CommandPoolInfo {
+        structure_type: 39, next: 0, flags: 0, family: window.family,
+    })
+    let pool = device_create(device, device_proc(device, c"vkCreateCommandPool")?, pool_info)?
+    defer drop_device_object(device, c"vkDestroyCommandPool", pool)
+    let allocate_info = copy_to_arena(mut arena, CommandAllocateInfo {
+        structure_type: 40, next: 0, pool: pool, level: 0, count: 1,
+    })
+    let allocate = device_proc(device, c"vkAllocateCommandBuffers")?
+    let command = 0u64
+    check(Draw.allocate(allocate, device.handle, allocate_info, mut command))?
+    let clear = copy_to_arena(mut arena, ClearColor { red: 0.02, green: 0.04, blue: 0.12, alpha: 1.0 })
+    record_triangle(mut arena, device, command, RenderPassBeginInfo {
+        structure_type: 43, next: 0, pass: window.pass, framebuffer: framebuffer, x: 0, y: 0,
+        width: window.width, height: window.height, clear_count: 1, clear_values: clear,
+    }, window.pipeline)?
+    let buffers = copy_to_arena(mut arena, move command)
+    let info = copy_to_arena(mut arena, SubmitInfo {
+        structure_type: 4, next: 0, wait_count: 0, wait_semaphores: 0, wait_stages: 0,
+        buffer_count: 1, buffers: buffers, signal_count: 0, signal_semaphores: 0,
+    })
+    let submit = device_proc(device, c"vkQueueSubmit")?
+    check(Draw.submit(submit, window.queue, 1, info, 0))?
+    check(Draw.wait_idle(idle, window.queue))?
+}

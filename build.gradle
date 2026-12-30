@@ -17,3 +17,28 @@ java {
         languageVersion = JavaLanguageVersion.of(25)
     }
 }
+
+fabricApi.configureTests {
+    createSourceSet = true
+    modId = 'bloodymod-gametest'
+    enableGameTests = false
+    enableClientGameTests = true
+    clearRunDirectory = false
+    username = 'BloodyModBench'
+}
+
+loom {
+    runs {
+        client {
+            vmArg '--enable-native-access=ALL-UNNAMED'
+        }
+        clientGameTest {
+            vmArg '--enable-native-access=ALL-UNNAMED'
+        }
+        benchmark {
+            inherit client
+            runDir 'build/run/benchmark'
+            programArgs '--username', 'BloodyModBench', '--quickPlaySingleplayer', 'BloodyMod Terrain Benchmark'
+        }
+    }
+}

@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "package": "dev.bloodymod.client.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["MinecraftSurfaceMixin"],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

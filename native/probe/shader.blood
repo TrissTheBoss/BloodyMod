@@ -1,0 +1,99 @@
+namespace vulkan_probe
+
+priv const VERTEX: str = """
+#version 450
+void main() {
+    const vec2 points[3] = vec2[3](vec2(-0.75, -0.75), vec2(0.75, -0.75), vec2(0.0, 0.75));
+    gl_Position = vec4(points[gl_VertexIndex], 0.0, 1.0);
+}
+"""
+
+priv const FRAGMENT: str = """
+#version 450
+layout(location = 0) out vec4 color;
+void main() {
+    color = vec4(1.0, 0.25, 0.0, 1.0);
+}
+"""
+
+priv extern service Shaderc {
+    @indirect fn initialize(address: u64) -> u64
+    @indirect fn release(address: u64, object: u64)
+    @indirect fn set_target(address: u64, options: u64, environment: i32, version: u32)
+    @indirect fn compile(
+        address: u64, compiler: u64, source: std.ffi.CStr, length: u64, kind: i32,
+        filename: std.ffi.CStr, entry: std.ffi.CStr, options: u64,
+    ) -> u64
+    @indirect fn status(address: u64, result: u64) -> i32
+    @indirect fn result_value(address: u64, result: u64) -> u64
+}
+
+@derive(Copy)
+priv struct ShaderResultApi {
+    priv compile: u64
+    priv release: u64
+    priv status: u64
+    priv length: u64
+    priv bytes: u64
+}
+
+priv fn compile_shader(
+    mut arena: std.arena.SlabArena, device: Device, api: ShaderResultApi, compiler: u64, options: u64,
+    source: str, kind: i32, filename: std.ffi.CStr,
+) -> u64 needs { Shaderc, Vulkan, Draw, std.Unsafe, std.mem.Arena } fails { DrawError } {
+    let text = std.ffi.CStr.from_str(source) catch { std.Malformed { .. } => fail .InvalidShader }
+    let result = Shaderc.compile(api.compile, compiler, text, source.len(), kind, filename, c"main", options)
+    if result == 0 { fail .InvalidShader }
+    defer Shaderc.release(api.release, result)
+    if Shaderc.status(api.status, result) != 0 { fail .InvalidShader }
+    let bytes = Shaderc.result_value(api.bytes, result)
+    let length = Shaderc.result_value(api.length, result)
+    if bytes == 0 || bytes % 4 != 0 || length < 20 || length % 4 != 0 { fail .InvalidShader }
+    let code = std.ffi.Ptr.from_raw<u32>(bytes)
+    if code.read() != 0x07230203 { fail .InvalidShader }
+    let info = copy_to_arena(mut arena, ShaderModuleInfo {
+        structure_type: 16, next: 0, flags: 0, length: length, code: bytes,
+    })
+    device_create(device, device_proc(device, c"vkCreateShaderModule")?, info)?
+}
+
+priv fn verify_shaders(mut arena: std.arena.SlabArena, device: Device, file: std.ffi.CStr) -> (u64, u64)
+    needs { Loader, Shaderc, Vulkan, Draw, std.Unsafe, std.sys.Stdio, std.mem.Arena } fails { DrawError } {
+    let module = Loader.open(file, 0, 0x1100)
+    if module == 0 { fail .InvalidShader }
+    defer { let _ = Loader.close(module) }
+
+    let init = Loader.symbol(module, c"shaderc_compiler_initialize")
+    let release = Loader.symbol(module, c"shaderc_compiler_release")
+    let init_options = Loader.symbol(module, c"shaderc_compile_options_initialize")
+    let release_options = Loader.symbol(module, c"shaderc_compile_options_release")
+    let set_target = Loader.symbol(module, c"shaderc_compile_options_set_target_env")
+    let api = ShaderResultApi {
+        compile: Loader.symbol(module, c"shaderc_compile_into_spv"),
+        release: Loader.symbol(module, c"shaderc_result_release"),
+        status: Loader.symbol(module, c"shaderc_result_get_compilation_status"),
+        length: Loader.symbol(module, c"shaderc_result_get_length"),
+        bytes: Loader.symbol(module, c"shaderc_result_get_bytes"),
+    }
+    if init == 0 || release == 0 || init_options == 0 || release_options == 0 || set_target == 0 {
+        fail .MissingProc
+    }
+    if api.compile == 0 || api.release == 0 || api.status == 0 || api.length == 0 || api.bytes == 0 {
+        fail .MissingProc
+    }
+
+    let compiler = Shaderc.initialize(init)
+    if compiler == 0 { fail .InvalidShader }
+    defer Shaderc.release(release, compiler)
+    let options = Shaderc.initialize(init_options)
+    if options == 0 { fail .InvalidShader }
+    defer Shaderc.release(release_options, options)
+    Shaderc.set_target(set_target, options, 0, (1 << 22) | (2 << 12))
+
+    let destroy = device_proc(device, c"vkDestroyShaderModule")?
+    let vertex = compile_shader(mut arena, device, api, compiler, options, VERTEX, 0, c"triangle.vert")?
+    errdefer Draw.destroy(destroy, device.handle, vertex, 0)
+    let fragment = compile_shader(mut arena, device, api, compiler, options, FRAGMENT, 1, c"triangle.frag")?
+    std.sys.Stdio.eprintln("Vulkan 1.2 vertex and fragment shader modules created")
+    (vertex, fragment)
+}

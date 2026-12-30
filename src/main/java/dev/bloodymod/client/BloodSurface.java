@@ -1,0 +1,226 @@
+package dev.bloodymod.client;
+
+import com.mojang.blaze3d.platform.Window;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
+import com.mojang.renderpearl.api.device.GpuSurface;
+import com.mojang.renderpearl.api.device.SurfaceException;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import org.lwjgl.sdl.SDLProperties;
+import org.lwjgl.sdl.SDLVideo;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
+
+public final class BloodSurface implements GpuSurface {
+    private static final Logger LOGGER = LoggerFactory.getLogger("BloodyMod");
+    private static final int SUCCESS = 0;
+    private static final int RECONFIGURE = 1;
+    private final Runnable stopClient;
+    private final MethodHandle threadEnter;
+    private final MethodHandle threadLeave;
+    private final MethodHandle trap;
+    private final MethodHandle create;
+    private final MethodHandle resize;
+    private final MethodHandle present;
+    private final MethodHandle destroy;
+    private long token;
+    private Configuration configuration;
+    private boolean registered;
+    private boolean acquired;
+    private boolean suboptimal;
+    private boolean presented;
+    private boolean failed;
+
+    private BloodSurface(Path dll, Runnable stopClient) {
+        this.stopClient = stopClient;
+        // Blood registers Windows thread-exit callbacks whose code lives in this DLL.
+        SymbolLookup exports = SymbolLookup.libraryLookup(dll.toAbsolutePath(), Arena.global());
+        threadEnter = bind(exports, "bloody_surface_thread_enter", FunctionDescriptor.of(JAVA_INT));
+        threadLeave = bind(exports, "bloody_surface_thread_leave", FunctionDescriptor.ofVoid());
+        trap = bind(exports, "bloody_surface_last_trap_code", FunctionDescriptor.of(JAVA_INT));
+        create = bind(exports, "bloodymod_surface_create",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS));
+        resize = bind(exports, "bloodymod_surface_resize", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT));
+        present = bind(exports, "bloodymod_surface_present", FunctionDescriptor.of(JAVA_INT, JAVA_LONG));
+        destroy = bind(exports, "bloodymod_surface_destroy", FunctionDescriptor.of(JAVA_INT, JAVA_LONG));
+    }
+
+    public static GpuSurface tryOpen(Window window, Runnable stopClient) {
+        String dll = System.getenv("BLOODYMOD_SURFACE_DLL");
+        if (dll == null || dll.isBlank()) {
+            return null;
+        }
+        String shaderPath = System.getenv("BLOODYMOD_SHADERC_DLL");
+        if (shaderPath == null || shaderPath.isBlank()) {
+            LOGGER.warn("Blood surface requested. Set BLOODYMOD_SHADERC_DLL to the local shaderc DLL.");
+            return null;
+        }
+        BloodSurface surface = null;
+        try {
+            surface = new BloodSurface(Path.of(dll), stopClient);
+            surface.open(window, Path.of(shaderPath).toAbsolutePath().toString());
+            LOGGER.info("Blood owns Minecraft window presentation");
+            return surface;
+        } catch (Throwable failure) {
+            if (surface != null) {
+                surface.close();
+            }
+            LOGGER.warn("Blood surface startup failed. Using Minecraft presentation.", failure);
+            return null;
+        }
+    }
+
+    private void open(Window window, String shaderPath) throws Throwable {
+        int properties = SDLVideo.SDL_GetWindowProperties(window.handle());
+        long hwnd = SDLProperties.SDL_GetPointerProperty(properties, SDLVideo.SDL_PROP_WINDOW_WIN32_HWND_POINTER, 0);
+        long instance = SDLProperties.SDL_GetPointerProperty(properties, SDLVideo.SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER, 0);
+        if (hwnd == 0 || instance == 0 || !StandardCharsets.US_ASCII.newEncoder().canEncode(shaderPath)) {
+            throw new IllegalStateException("The Blood surface requires Win32 handles and an ASCII shaderc path");
+        }
+        byte[] path = shaderPath.getBytes(StandardCharsets.US_ASCII);
+        if (path.length > 4096) {
+            throw new IllegalStateException("Shaderc path exceeds the Blood ABI limit");
+        }
+        if ((int) threadEnter.invokeExact() != 0) {
+            throw new IllegalStateException("Blood surface thread registration failed");
+        }
+        registered = true;
+        try (Arena scratch = Arena.ofConfined()) {
+            var bytes = scratch.allocateFrom(JAVA_BYTE, path);
+            var output = scratch.allocate(JAVA_LONG);
+            int status = checked((int) create.invokeExact(hwnd, instance, bytes, (long) path.length, output), "create");
+            if (status != SUCCESS) {
+                throw new IllegalStateException("Blood surface creation returned " + status);
+            }
+            token = output.get(JAVA_LONG, 0);
+        }
+        var size = window.queryFramebufferSize();
+        applyConfiguration(new Configuration(size.width(), size.height(), PresentMode.FIFO));
+    }
+
+    @Override public boolean isDXGI() { return false; }
+    @Override public Collection<PresentMode> supportedPresentModes() { return List.of(PresentMode.FIFO); }
+    @Override public Optional<Configuration> currentConfiguration() { return Optional.ofNullable(configuration); }
+    @Override public boolean isSuboptimal() { return suboptimal; }
+    @Override public boolean isAcquired() { return acquired; }
+
+    @Override
+    public void configure(Configuration desired) throws SurfaceException {
+        try {
+            applyConfiguration(desired);
+        } catch (SurfaceException retry) {
+            throw retry;
+        } catch (Throwable failure) {
+            fail(failure);
+            throw new SurfaceException(failure);
+        }
+    }
+
+    private void applyConfiguration(Configuration desired) throws Throwable {
+        int status = checked((int) resize.invokeExact(token, desired.width(), desired.height()), "resize");
+        if (status == RECONFIGURE) {
+            throw new SurfaceException("Blood surface has zero framebuffer extent");
+        }
+        if (status != SUCCESS) {
+            throw new IllegalStateException("Blood surface resize returned " + status);
+        }
+        configuration = desired;
+        suboptimal = false;
+        LOGGER.info("Blood swapchain configured at {}x{}", desired.width(), desired.height());
+    }
+
+    @Override
+    public void acquireNextTexture() throws SurfaceException {
+        if (failed || configuration == null) {
+            throw new SurfaceException("Blood surface is unavailable");
+        }
+        acquired = true;
+    }
+
+    @Override
+    public void blitFromTexture(CommandEncoder encoder, GpuTextureView texture) {
+        // The native probe renders its own frame in present().
+    }
+
+    @Override
+    public void present() {
+        acquired = false;
+        try {
+            int status = checked((int) present.invokeExact(token), "present");
+            if (status == RECONFIGURE) {
+                suboptimal = true;
+            } else if (status != SUCCESS) {
+                throw new IllegalStateException("Blood surface present returned " + status);
+            } else if (!presented) {
+                presented = true;
+                LOGGER.info("Blood presented its first Minecraft window frame");
+            }
+        } catch (Throwable failure) {
+            fail(failure);
+        }
+    }
+
+    @Override
+    public void close() {
+        try {
+            if (token != 0) {
+                int status = checked((int) destroy.invokeExact(token), "destroy");
+                token = 0;
+                if (status != SUCCESS) {
+                    LOGGER.error("Blood surface destroy returned {}", status);
+                } else {
+                    LOGGER.info("Blood surface disposed");
+                }
+            }
+        } catch (Throwable failure) {
+            LOGGER.error("Blood surface disposal failed", failure);
+        } finally {
+            leaveThread();
+        }
+    }
+
+    private void leaveThread() {
+        if (registered) {
+            registered = false;
+            try {
+                threadLeave.invokeExact();
+            } catch (Throwable failure) {
+                LOGGER.error("Blood surface thread cleanup failed", failure);
+            }
+        }
+    }
+
+    private int checked(int status, String operation) throws Throwable {
+        int code = (int) trap.invokeExact();
+        if (code != 0) {
+            throw new IllegalStateException("Blood surface " + operation + " trapped with code " + code);
+        }
+        return status;
+    }
+
+    private void fail(Throwable failure) {
+        if (!failed) {
+            failed = true;
+            LOGGER.error("Blood presentation failed. Stopping Minecraft.", failure);
+            stopClient.run();
+        }
+    }
+
+    private static MethodHandle bind(SymbolLookup symbols, String name, FunctionDescriptor descriptor) {
+        return Linker.nativeLinker().downcallHandle(symbols.findOrThrow(name), descriptor);
+    }
+}

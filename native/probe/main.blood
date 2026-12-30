@@ -1,0 +1,89 @@
+namespace vulkan_probe
+
+// Windows x64 handles and function addresses occupy one u64 ABI slot.
+priv extern service Loader {
+    fn open(name: std.ffi.CStr, file: u64, flags: u32) -> u64 = "LoadLibraryExA"
+    fn symbol(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn close(module: u64) -> i32 = "FreeLibrary"
+}
+
+@repr(C)
+@derive(Copy)
+priv struct InstanceCreateInfo {
+    priv structure_type: u32
+    priv next: u64
+    priv flags: u32
+    priv application_info: u64
+    priv layer_count: u32
+    priv layers: u64
+    priv extension_count: u32
+    priv extensions: u64
+}
+
+priv extern service Vulkan {
+    @indirect fn proc(address: u64, instance: u64, name: std.ffi.CStr) -> u64
+    @indirect fn version(address: u64, mut version: u32) -> i32
+    @indirect fn create(address: u64, info: InstanceCreateInfo, allocator: u64, mut instance: u64) -> i32
+    @indirect fn destroy(address: u64, instance: u64, allocator: u64)
+    @indirect fn physical_devices(address: u64, instance: u64, mut count: u32, devices: u64) -> i32
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { Loader, Vulkan, Shaderc, Draw, Wsi, std.sys.Host, std.mem.Arena } {
+            let module = Loader.open(c"vulkan-1.dll", 0, 0x800)
+            if module == 0 { return 1 }
+            defer { let _ = Loader.close(module) }
+
+            let resolver = Loader.symbol(module, c"vkGetInstanceProcAddr")
+            if resolver == 0 { return 2 }
+            let read_version = Vulkan.proc(resolver, 0, c"vkEnumerateInstanceVersion")
+            let create = Vulkan.proc(resolver, 0, c"vkCreateInstance")
+            if read_version == 0 || create == 0 { return 3 }
+
+            let version = 0u32
+            if Vulkan.version(read_version, mut version) != 0 { return 4 }
+            let major = (version >> 22) & 127
+            let minor = (version >> 12) & 1023
+            let patch = version & 4095
+            if major < 1 || (major == 1 && minor < 2) { return 5 }
+
+            let arena = std.arena.SlabArena.new()
+            defer std.arena.SlabArena.free(move arena)
+            let application = copy_to_arena(mut arena, ApplicationInfo {
+                structure_type: 0, next: 0, application_name: std.ffi.CStr.as_ptr(c"BloodyMod Vulkan probe"),
+                application_version: 0, engine_name: 0, engine_version: 0, api_version: (1 << 22) | (2 << 12),
+            })
+            let info = InstanceCreateInfo {
+                structure_type: 1,
+                next: 0,
+                flags: 0,
+                application_info: application,
+                layer_count: 0,
+                layers: 0,
+                extension_count: 0,
+                extensions: 0,
+            }
+            let instance = 0u64
+            if Vulkan.create(create, info, 0, mut instance) != 0 || instance == 0 { return 6 }
+            let destroy = Vulkan.proc(resolver, instance, c"vkDestroyInstance")
+            if destroy == 0 { return 7 }
+            defer Vulkan.destroy(destroy, instance, 0)
+
+            let enumerate = Vulkan.proc(resolver, instance, c"vkEnumeratePhysicalDevices")
+            if enumerate == 0 { return 8 }
+            let count = 0u32
+            if Vulkan.physical_devices(enumerate, instance, mut count, 0) != 0 || count == 0 { return 9 }
+            std.sys.Stdio.eprintln("Vulkan loader $major.$minor.$patch, physical devices: $count")
+            let args = std.os.args()
+            if args.len() != 1 { return 10 }
+            draw_probe(mut arena, resolver, instance, enumerate, count, args[0]) catch {
+                DrawError.MissingProc => return 11,
+                DrawError.FailedCall => return 12,
+                DrawError.NoGraphicsQueue => return 13,
+                DrawError.InvalidShader => return 14,
+            }
+            0
+        }
+    }
+}

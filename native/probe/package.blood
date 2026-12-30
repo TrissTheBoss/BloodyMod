@@ -1,0 +1,12 @@
+Package {
+    name: "vulkan_probe"
+    version: "0.1.0"
+    entry: "vulkan_probe.main"
+    ffi: Ffi {
+        symbols: [
+            "LoadLibraryExA", "GetProcAddress", "FreeLibrary", "@indirect",
+            "bloodymod_surface_create", "bloodymod_surface_resize", "bloodymod_surface_present", "bloodymod_surface_destroy",
+        ]
+        windows: Link { libs: ["kernel32"] }
+    }
+}

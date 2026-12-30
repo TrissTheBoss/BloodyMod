@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "bloodymod",
+  "version": "0.1.0",
+  "name": "BloodyMod",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.bloodymod.client.BloodyModClient"]
+  },
+  "mixins": ["bloodymod.mixins.json"],
+  "depends": {
+    "fabricloader": "0.20.1",
+    "fabric-api": "0.169.4+26.4",
+    "minecraft": "26.4",
+    "java": ">=25"
+  }
+}
