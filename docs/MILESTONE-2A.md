@@ -85,7 +85,7 @@ Counts were constant across three trials per renderer. With the counters active,
 
 The locked native Blood build, tests, check and lint completed with advisory lint findings. The regenerated Win64 ABI smoke test passed. The Fabric lifecycle suite passed with Khronos Vulkan validation, including a resize from 854 × 480 to 1064 × 660 with resident terrain, an in-world reload, a block update, a one-section move retaining 100 entries, a dimension switch, reopening the world and shutdown. The run logged no Vulkan validation errors.
 
-Dense woodland timing and resource counters are covered below. The milestone still needs captures across more scene types and render distances, the remaining Vulkan dispatch caching, and a matched whole-frame comparison against vanilla.
+Dense woodland timing, resource counters, dispatch caching and the scene sweep are covered below. A matched whole-frame comparison against vanilla remains pending.
 
 ## Indexed and batched terrain draws
 
@@ -135,3 +135,31 @@ Both modes reached 90 logical draws per frame. Batching grouped those draws into
 Each run retained 3,100 section entries and evicted 775 across 31 crossings. The area reached 125 resident sections, 11.82 MiB of resident geometry, and 2.61 MiB of retired geometry at their respective peaks. Total measured live allocations peaked at 199 and 33.54 MiB. Both world exits per run returned resident and retired section geometry to zero. At the final exit, direct returned to five allocations and 20.69 MiB, and batched returned to seven allocations and 20.74 MiB. The two additional allocations hold the frame slots' indirect draw tables and commands.
 
 The locked native build, native tests, check, lint with advisory findings and the regenerated Win64 ABI smoke test passed. A separate lifecycle run with Vulkan synchronization validation passed four resize, minimize and restore cycles, movement, reload, dimension switching, two geometry-release checks and shutdown.
+
+## Cached Vulkan dispatch and scene sweep
+
+Blood resolves device entry points when opening the device. Swapchain commands, timestamp commands and indirect drawing commands are loaded only for the corresponding enabled path. The window retains its surface queries and instance and device destruction functions. Frame submission, terrain drawing, uploads, atlas work, swapchain reconfiguration and cleanup use cached addresses. Blood reads the physical memory-type flags, timestamp period and draw limit during initialization. Surface capabilities and formats are queried during reconfiguration because they can change with the window.
+
+Set `BLOODYMOD_BENCHMARK_SCENE` to `open`, `woodland` or `cavern`, set a fresh `BLOODYMOD_FRAME_PROFILE` path and run `gradlew.bat runClientGameTest --offline --no-daemon` with the Blood terrain and shader DLLs configured. The three synthetic scenes share a single bedrock spawn layer far below the capture. Open uses a stone floor, woodland adds 40 trees, and cavern adds a deepslate roof, walls, pillars and torches. Each scene sweeps effective Minecraft render distances in 16, 8, 4 chunk order and sends each distance to the integrated server. It checks chunks in Minecraft's rounded view area, waits for the host's lighting and section compilation queues, and waits for Blood's terrain readiness. Then it warms up for 180 profiled frames, captures at least 300 stationary frames, and crosses a section boundary 12 times. It checks that the loaded chunk count decreases at each distance and restores the original render distance afterward.
+
+Minecraft's render distance changes its off-screen host workload. Blood still uses its negotiated local region of at most 125 sections in every case. The metrics include the instrumented client frame and Blood's opaque and cutout terrain draws.
+
+The RX 6800 XT sweep ran direct indexed draws at 854 × 480 with validation disabled. Each row has 303–305 stationary frames and 217–220 moving frames. Frame columns show median and p95 in milliseconds. Terrain GPU columns show the stationary and moving medians.
+
+| Scene | Distance | Loaded chunks | Stationary frame | Moving frame | Terrain GPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Open | 16 | 1,057 | 8.35 / 9.74 | 8.33 / 11.44 | 0.0095 / 0.0092 |
+| Open | 8 | 329 | 8.34 / 9.51 | 8.36 / 12.00 | 0.0099 / 0.0097 |
+| Open | 4 | 117 | 8.36 / 9.38 | 8.35 / 12.09 | 0.0095 / 0.0092 |
+| Woodland | 16 | 1,057 | 8.38 / 9.80 | 8.42 / 11.59 | 0.0274 / 0.0241 |
+| Woodland | 8 | 329 | 8.37 / 9.62 | 8.30 / 11.62 | 0.0245 / 0.0228 |
+| Woodland | 4 | 108 | 8.37 / 9.51 | 8.34 / 11.87 | 0.0652 / 0.0619 |
+| Cavern | 16 | 1,057 | 8.34 / 9.67 | 8.26 / 10.70 | 0.0415 / 0.0390 |
+| Cavern | 8 | 329 | 8.36 / 9.49 | 8.31 / 11.80 | 0.0420 / 0.0390 |
+| Cavern | 4 | 108 | 8.36 / 9.42 | 8.33 / 11.86 | 0.0418 / 0.0388 |
+
+Blood peaked at 15,520 triangles and 22.06 MiB of owned Vulkan allocations in open terrain, 52,064 triangles and 24.02 MiB in woodland, and 47,170 triangles and 23.99 MiB in the cavern. Each scene kept the same peak triangle count across the three distance settings. Every moving phase retained 1,200 section entries and evicted 300. Section geometry returned to zero after each scene.
+
+A separate woodland sweep used the previous native DLL from `7eba6f3` with the same Java harness. Median CPU command recording across its six phases was 0.044–0.049 ms before caching and 0.042–0.050 ms afterward. The 8-chunk control finished with 318 loaded chunks versus 329 for the cached run. Woodland GPU medians varied across runs even where Blood drew the same geometry. The three-scene sweep characterizes the tested workloads and shows no clear frame-time gain from caching in this control.
+
+The locked native build, native tests, check, lint with advisory findings, Win64 ABI smoke and Khronos header layout checks passed with Blood 0.0.26 (`2be6ca2d`, store vintage `33f2e756`). The standalone indexed probe passed. Direct and batched client lifecycle runs passed with Khronos Vulkan synchronization validation, including four resize, minimize and restore cycles and two geometry-release checks per mode.

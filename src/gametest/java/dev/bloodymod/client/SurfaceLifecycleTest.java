@@ -22,6 +22,11 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
 
     @Override
     public void runTest(ClientGameTestContext context) {
+        String benchmarkScene = System.getenv("BLOODYMOD_BENCHMARK_SCENE");
+        if (benchmarkScene != null) {
+            TerrainSceneSweep.run(context, benchmarkScene);
+            return;
+        }
         if ("1".equals(System.getenv("BLOODYMOD_TERRAIN_PASS_FIXTURE"))) {
             createPassFixture(context);
             return;
@@ -189,7 +194,7 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
         return (SDLVideo.SDL_GetWindowFlags(client.getWindow().handle()) & SDLVideo.SDL_WINDOW_MINIMIZED) != 0;
     }
 
-    private static BloodSurface terrainSurface(Minecraft client) {
+    static BloodSurface terrainSurface(Minecraft client) {
         if (((MinecraftSurfaceAccess) client).bloodymod$windowSurface() instanceof BloodSurface surface) {
             return surface;
         }

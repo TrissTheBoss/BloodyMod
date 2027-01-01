@@ -110,9 +110,9 @@ priv extern service Descriptor {
 }
 
 priv fn destroy_atlas_binding(device: Device, binding: AtlasBinding) needs { Vulkan, Draw } {
-    drop_device_object(device, c"vkDestroyDescriptorPool", binding.pool)
-    drop_device_object(device, c"vkDestroyDescriptorSetLayout", binding.layout)
-    drop_device_object(device, c"vkDestroySampler", binding.sampler)
+    drop_device_object(device, device.dispatch.destroy_descriptor_pool, binding.pool)
+    drop_device_object(device, device.dispatch.destroy_descriptor_set_layout, binding.layout)
+    drop_device_object(device, device.dispatch.destroy_sampler, binding.sampler)
 }
 
 priv fn create_atlas_binding(mut arena: std.arena.SlabArena, device: Device) -> AtlasBinding
@@ -122,29 +122,29 @@ priv fn create_atlas_binding(mut arena: std.arena.SlabArena, device: Device) -> 
         bias: 0.0, anisotropy: 0, max_anisotropy: 1.0, compare_enable: 0, compare_op: 0,
         min_lod: 0.0, max_lod: 0.0, border: 0, unnormalized: 0,
     })
-    let sampler = device_create(device, device_proc(device, c"vkCreateSampler")?, sampler_info)?
-    errdefer drop_device_object(device, c"vkDestroySampler", sampler)
+    let sampler = device_create(device, device.dispatch.create_sampler, sampler_info)?
+    errdefer drop_device_object(device, device.dispatch.destroy_sampler, sampler)
     let binding = copy_to_arena(mut arena, AtlasBindingInfo {
         binding: 0, descriptor_type: 1, count: 1, stages: 16, immutable_samplers: 0,
     })
     let layout_info = copy_to_arena(mut arena, AtlasLayoutInfo {
         structure_type: 32, next: 0, flags: 0, count: 1, bindings: binding,
     })
-    let layout = device_create(device, device_proc(device, c"vkCreateDescriptorSetLayout")?, layout_info)?
-    errdefer drop_device_object(device, c"vkDestroyDescriptorSetLayout", layout)
+    let layout = device_create(device, device.dispatch.create_descriptor_set_layout, layout_info)?
+    errdefer drop_device_object(device, device.dispatch.destroy_descriptor_set_layout, layout)
     let size = copy_to_arena(mut arena, AtlasPoolSize { descriptor_type: 1, count: 1 })
     let pool_info = copy_to_arena(mut arena, AtlasPoolInfo {
         structure_type: 33, next: 0, flags: 0, max_sets: 1, count: 1, sizes: size,
     })
-    let pool = device_create(device, device_proc(device, c"vkCreateDescriptorPool")?, pool_info)?
-    errdefer drop_device_object(device, c"vkDestroyDescriptorPool", pool)
+    let pool = device_create(device, device.dispatch.create_descriptor_pool, pool_info)?
+    errdefer drop_device_object(device, device.dispatch.destroy_descriptor_pool, pool)
     let descriptor_layout = layout
     let layouts = copy_to_arena(mut arena, move descriptor_layout)
     let set_info = copy_to_arena(mut arena, AtlasSetInfo {
         structure_type: 34, next: 0, pool: pool, count: 1, layouts: layouts,
     })
     let set = 0u64
-    check(Draw.allocate(device_proc(device, c"vkAllocateDescriptorSets")?, device.handle, set_info, mut set))?
+    check(Draw.allocate(device.dispatch.allocate_descriptor_sets, device.handle, set_info, mut set))?
     AtlasBinding { sampler: sampler, layout: layout, pool: pool, set: set }
 }
 
@@ -157,5 +157,5 @@ priv fn write_atlas_binding(mut arena: std.arena.SlabArena, device: Device, bind
         structure_type: 35, next: 0, set: binding.set, binding: 0, element: 0, count: 1,
         descriptor_type: 1, image: image_info, buffer: 0, buffer_view: 0,
     })
-    Descriptor.update(device_proc(device, c"vkUpdateDescriptorSets")?, device.handle, 1, write, 0, 0)
+    Descriptor.update(device.dispatch.update_descriptor_sets, device.handle, 1, write, 0, 0)
 }

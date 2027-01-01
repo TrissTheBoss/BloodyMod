@@ -1,11 +1,13 @@
 namespace vulkan_probe
 
+priv const VK_TIMEOUT: i32 = 2
+priv const VK_PIPELINE_STAGE_ALL_COMMANDS_BIT: u32 = 0x10000
+
 priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRenderer) -> i32
     needs { Vulkan, Wsi, Draw, Buffer, Batch, Descriptor, Timestamp, std.Unsafe } fails { DrawError } {
     window.timing_result = TerrainDrawSample {}
     let request = window.timing_request
     window.timing_request = EMPTY_TERRAIN_TIMING
-    let device = window.device
     let slot = window.frame_index
     if request.revision != 0 && window.frames[slot].query == 0 {
         window.frames[slot].query = timestamp_pool(mut arena, window)?
@@ -17,8 +19,8 @@ priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRendere
     let start = if window.profiling { std.perf.now_ns() } else { 0 }
     let fences = copy_to_arena(mut arena, frame.fence)
     if frame.serial != 0 {
-        let wait = device_proc(device, c"vkWaitForFences")?
-        check(Wsi.fence_wait(wait, device.handle, 1, fences, 1, std.u64.MAX))?
+        let wait = window.device.dispatch.wait_for_fences
+        check(Wsi.fence_wait(wait, window.device.handle, 1, fences, 1, std.u64.MAX))?
         window.completed = std.num.max(window.completed, frame.serial)
         window.frames[slot].serial = 0
         if frame.workload.revision != 0 {
@@ -29,17 +31,17 @@ priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRendere
     }
     let acquire_start = if window.profiling { std.perf.now_ns() } else { 0 }
     if window.profiling { window.profile.slot_wait_ns = acquire_start - start }
-    let acquire = device_proc(device, c"vkAcquireNextImageKHR")?
+    let acquire = window.device.dispatch.acquire_next_image_khr
     let index = 0u32
-    let acquired = Wsi.acquire(acquire, device.handle, window.swapchain, 1_000_000_000, frame.acquire, 0, mut index)
-    if acquired == OUT_OF_DATE || acquired == 2 { return RETRY_SURFACE }
+    let acquired = Wsi.acquire(acquire, window.device.handle, window.swapchain, 1_000_000_000, frame.acquire, 0, mut index)
+    if acquired == OUT_OF_DATE || acquired == VK_TIMEOUT { return RETRY_SURFACE }
     if acquired != SUBOPTIMAL { check(acquired)? }
     if window.profiling { window.profile.acquire_ns = std.perf.now_ns() - acquire_start }
     if index.to_u64() >= window.targets.len() { fail .FailedCall }
     let target = window.targets[index.to_u64()]
     let ready = copy_to_arena(mut arena, frame.acquire)
     let finished = copy_to_arena(mut arena, target.finished)
-    let stages = copy_to_arena(mut arena, 65536u32)
+    let stages = copy_to_arena(mut arena, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)
     let workload = TerrainDrawSample { submitted_ns: request.submitted_ns, revision: request.revision }
     record_frame(mut arena, mut window, frame, target.framebuffer, mut workload)?
     let buffers = copy_to_arena(mut arena, frame.command)
@@ -47,10 +49,10 @@ priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRendere
         structure_type: 4, next: 0, wait_count: 1, wait_semaphores: ready, wait_stages: stages,
         buffer_count: 1, buffers: buffers, signal_count: 1, signal_semaphores: finished,
     })
-    let reset = device_proc(device, c"vkResetFences")?
-    let submit = device_proc(device, c"vkQueueSubmit")?
+    let reset = window.device.dispatch.reset_fences
+    let submit = window.device.dispatch.queue_submit
     let submit_start = if window.profiling { std.perf.now_ns() } else { 0 }
-    check(Wsi.fence_reset(reset, device.handle, 1, fences))?
+    check(Wsi.fence_reset(reset, window.device.handle, 1, fences))?
     check(Draw.submit(submit, window.queue, 1, submit_info, frame.fence))?
     window.submitted += 1
     window.frames[slot].serial = window.submitted
@@ -64,7 +66,7 @@ priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRendere
         structure_type: 1000001001, next: 0, wait_count: 1, waits: finished,
         swapchain_count: 1, swapchains: swaps, image_indices: indices, results: 0,
     })
-    let present = device_proc(device, c"vkQueuePresentKHR")?
+    let present = window.device.dispatch.queue_present_khr
     let present_start = if window.profiling { std.perf.now_ns() } else { 0 }
     let presented = Wsi.present(present, window.queue, info)
     if window.profiling { window.profile.present_ns = std.perf.now_ns() - present_start }
@@ -75,11 +77,10 @@ priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRendere
 }
 priv fn record_frame(mut arena: std.arena.SlabArena, mut window: WindowRenderer, frame: FrameSlot, framebuffer: u64, mut workload: TerrainDrawSample)
     needs { Vulkan, Draw, Buffer, Batch, Descriptor, Timestamp, std.Unsafe } fails { DrawError } {
-    let device = window.device
     let setup_start = if window.profiling { std.perf.now_ns() } else { 0 }
     let command = frame.command
-    let reset = device_proc(device, c"vkResetCommandPool")?
-    check(Draw.reset_pool(reset, device.handle, frame.pool, 0))?
+    let reset = window.device.dispatch.reset_command_pool
+    check(Draw.reset_pool(reset, window.device.handle, frame.pool, 0))?
     let clear = arena.alloc_bytes(32, 4)
     let clear_values = std.ffi.MutPtr.from_raw<ClearColor>(clear)
     clear_values.write_at(0, ClearColor { red: 0.02, green: 0.04, blue: 0.12, alpha: 1.0 })
@@ -96,7 +97,7 @@ priv fn record_frame(mut arena: std.arena.SlabArena, mut window: WindowRenderer,
     if terrain {
         record_terrain(mut arena, window, command, move pass_info, pool, frame.batch, mut workload)?
     } else {
-        record_triangle(mut arena, device, command, move pass_info, window.pipeline, .None)?
+        record_triangle(mut arena, window.device, command, move pass_info, window.pipeline, .None)?
     }
     if window.profiling {
         window.profile.setup_ns += record_start - setup_start
@@ -111,20 +112,19 @@ priv fn record_terrain(mut arena: std.arena.SlabArena, window: WindowRenderer, c
         structure_type: 42, next: 0, flags: 1, inheritance: 0,
     })
     let pass_info = copy_to_arena(mut arena, move render)
-    let device = window.device
-    let begin = device_proc(device, c"vkBeginCommandBuffer")?
-    let begin_pass = device_proc(device, c"vkCmdBeginRenderPass")?
-    let end_pass = device_proc(device, c"vkCmdEndRenderPass")?
-    let end = device_proc(device, c"vkEndCommandBuffer")?
+    let begin = window.device.dispatch.begin_command_buffer
+    let begin_pass = window.device.dispatch.cmd_begin_render_pass
+    let end_pass = window.device.dispatch.cmd_end_render_pass
+    let end = window.device.dispatch.end_command_buffer
     check(Draw.begin(begin, command, begin_info))?
     let timestamp = if pool == 0 { 0 } else {
-        Timestamp.reset(device_proc(device, c"vkCmdResetQueryPool")?, command, pool, 0, 2)
-        device_proc(device, c"vkCmdWriteTimestamp")?
+        Timestamp.reset(window.device.dispatch.cmd_reset_query_pool, command, pool, 0, 2)
+        window.device.dispatch.cmd_write_timestamp
     }
     Draw.begin_pass(begin_pass, command, pass_info, 0)
-    if pool != 0 { Timestamp.write(timestamp, command, 65536, pool, 0) }
+    if pool != 0 { Timestamp.write(timestamp, command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, pool, 0) }
     draw_resident(mut arena, window, command, batch, mut workload)?
-    if pool != 0 { Timestamp.write(timestamp, command, 65536, pool, 1) }
+    if pool != 0 { Timestamp.write(timestamp, command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, pool, 1) }
     Draw.end_pass(end_pass, command)
     check(Draw.end(end, command))?
 }
@@ -139,7 +139,7 @@ priv struct FrameTarget {
 
 priv fn build_frame_targets(mut arena: std.arena.SlabArena, mut window: WindowRenderer)
     needs { Vulkan, Wsi, Draw, Buffer, std.Unsafe } fails { DrawError } {
-    let query = device_proc(window.device, c"vkGetSwapchainImagesKHR")?
+    let query = window.device.dispatch.get_swapchain_images_khr
     let count = 0u32
     check(Wsi.images(query, window.device.handle, window.swapchain, mut count, 0))?
     if count == 0 || count > 32 { fail .FailedCall }
@@ -154,16 +154,14 @@ priv fn build_frame_targets(mut arena: std.arena.SlabArena, mut window: WindowRe
 
 priv fn create_frame_target(mut arena: std.arena.SlabArena, window: WindowRenderer, image: u64) -> FrameTarget
     needs { Vulkan, Draw, Buffer, std.Unsafe } fails { DrawError } {
-    let device = window.device
     let view_info = copy_to_arena(mut arena, ImageViewInfo {
         structure_type: 15, next: 0, flags: 0, image: image, view_type: 1, format: window.format,
         r: 0, g: 0, b: 0, a: 0, aspect: 1, base_mip: 0, levels: 1, base_layer: 0, layers: 1,
     })
-    let view = device_create(device, device_proc(device, c"vkCreateImageView")?, view_info)?
-    errdefer drop_device_object(device, c"vkDestroyImageView", view)
-    let properties = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceMemoryProperties"))?
-    let depth = allocate_image(mut arena, window, properties, window.width, window.height, 124, 32, 2)?
-    errdefer destroy_image(device, depth)
+    let view = device_create(window.device, window.device.dispatch.create_image_view, view_info)?
+    errdefer drop_device_object(window.device, window.device.dispatch.destroy_image_view, view)
+    let depth = allocate_image(mut arena, window, window.width, window.height, 124, 32, 2)?
+    errdefer destroy_image(window.device, depth)
     let views = arena.alloc_bytes(16, 8)
     let attachments = std.ffi.MutPtr.from_raw<u64>(views)
     attachments.write_at(0, move view)
@@ -173,9 +171,9 @@ priv fn create_frame_target(mut arena: std.arena.SlabArena, window: WindowRender
         structure_type: 37, next: 0, flags: 0, render_pass: window.pass, attachment_count: 2,
         attachments: views, width: window.width, height: window.height, layers: 1,
     })
-    let framebuffer = device_create(device, device_proc(device, c"vkCreateFramebuffer")?, framebuffer_info)?
-    errdefer drop_device_object(device, c"vkDestroyFramebuffer", framebuffer)
-    let finished = create_frame_semaphore(mut arena, device)?
+    let framebuffer = device_create(window.device, window.device.dispatch.create_framebuffer, framebuffer_info)?
+    errdefer drop_device_object(window.device, window.device.dispatch.destroy_framebuffer, framebuffer)
+    let finished = create_frame_semaphore(mut arena, window.device)?
     FrameTarget { view: view, framebuffer: framebuffer, finished: finished, depth: depth }
 }
 
@@ -202,27 +200,26 @@ priv struct SemaphoreInfo {
 priv fn create_frame_semaphore(mut arena: std.arena.SlabArena, device: Device) -> u64
     needs { Vulkan, Draw, std.Unsafe } fails { DrawError } {
     let info = copy_to_arena(mut arena, SemaphoreInfo { structure_type: 9, next: 0, flags: 0 })
-    device_create(device, device_proc(device, c"vkCreateSemaphore")?, info)?
+    device_create(device, device.dispatch.create_semaphore, info)?
 }
 
 priv fn build_frame_command(mut arena: std.arena.SlabArena, window: WindowRenderer) -> FrameSlot
     needs { Vulkan, Draw, Buffer, std.Unsafe } fails { DrawError } {
-    let device = window.device
     let pool_info = copy_to_arena(mut arena, CommandPoolInfo {
         structure_type: 39, next: 0, flags: 0, family: window.family,
     })
-    let pool = device_create(device, device_proc(device, c"vkCreateCommandPool")?, pool_info)?
-    errdefer drop_device_object(device, c"vkDestroyCommandPool", pool)
+    let pool = device_create(window.device, window.device.dispatch.create_command_pool, pool_info)?
+    errdefer drop_device_object(window.device, window.device.dispatch.destroy_command_pool, pool)
     let allocate_info = copy_to_arena(mut arena, CommandAllocateInfo {
         structure_type: 40, next: 0, pool: pool, level: 0, count: 1,
     })
-    let allocate = device_proc(device, c"vkAllocateCommandBuffers")?
+    let allocate = window.device.dispatch.allocate_command_buffers
     let command = 0u64
-    check(Draw.allocate(allocate, device.handle, allocate_info, mut command))?
+    check(Draw.allocate(allocate, window.device.handle, allocate_info, mut command))?
     let fence_info = copy_to_arena(mut arena, FenceInfo { structure_type: 8, next: 0, flags: 0 })
-    let fence = device_create(device, device_proc(device, c"vkCreateFence")?, fence_info)?
-    errdefer drop_device_object(device, c"vkDestroyFence", fence)
-    let acquire = create_frame_semaphore(mut arena, device)?
+    let fence = device_create(window.device, window.device.dispatch.create_fence, fence_info)?
+    errdefer drop_device_object(window.device, window.device.dispatch.destroy_fence, fence)
+    let acquire = create_frame_semaphore(mut arena, window.device)?
     FrameSlot { fence: fence, acquire: acquire, pool: pool, command: command, query: 0, serial: 0,
         workload: TerrainDrawSample {}, batch: .None }
 }

@@ -19,7 +19,11 @@ priv extern service Wsi {
 
 priv struct WindowRenderer {
     priv library: u64
-    priv resolver: u64
+    priv destroy_instance: u64
+    priv destroy_surface: u64
+    priv destroy_device: u64
+    priv surface_formats: u64
+    priv surface_capabilities: u64
     priv instance: u64
     priv surface: u64
     priv physical: u64
@@ -62,7 +66,7 @@ priv struct WindowRenderer {
 }
 
 priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module: u64, shader_path: std.ffi.CStr) -> WindowRenderer
-    needs { Loader, Vulkan, Draw, Wsi, Shaderc, Batch, Timestamp, std.Unsafe, std.mem.Arena, std.sys.Stdio, std.sys.Env } fails { DrawError } {
+    needs { Loader, Vulkan, Draw, Wsi, Buffer, Shaderc, Batch, Timestamp, std.Unsafe, std.mem.Arena, std.sys.Stdio, std.sys.Env } fails { DrawError } {
     let library = required(Loader.open(c"vulkan-1.dll", 0, 0x800))?
     errdefer { let _ = Loader.close(library) }
     let resolver = required(Loader.symbol(library, c"vkGetInstanceProcAddr"))?
@@ -85,6 +89,8 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
     errdefer Vulkan.destroy(destroy_instance, instance, 0)
     let create_surface = required(Vulkan.proc(resolver, instance, c"vkCreateWin32SurfaceKHR"))?
     let destroy_surface = required(Vulkan.proc(resolver, instance, c"vkDestroySurfaceKHR"))?
+    let surface_formats = required(Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceSurfaceFormatsKHR"))?
+    let surface_capabilities = required(Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))?
     let surface_info = copy_to_arena(mut arena, Win32SurfaceInfo {
         structure_type: 1000009000, next: 0, flags: 0, module: module, window: window,
     })
@@ -103,20 +109,18 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
     if count == 0 { fail .FailedCall }
     let physical = std.ffi.Ptr.from_raw<u64>(devices).read()
     let (family, timestamp_bits) = choose_queue(mut arena, physical, queue_families, .Some((surface_support, surface)))?
-    let timestamp_period = if timestamp_bits == 0 { 0.0f32 } else {
-        // Verified against Vulkan-Headers in layout_smoke.c for the Win64 ABI.
-        let data = arena.alloc_bytes(824, 8)
-        let read = required(Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceProperties"))?
-        Timestamp.properties(read, physical, data)
-        std.ffi.Ptr.from_raw<f32>(data + 720).read()
-    }
+    // Offsets verified against Vulkan-Headers in layout_smoke.c for the Win64 ABI.
+    let properties = arena.alloc_bytes(824, 8)
+    let read = required(Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceProperties"))?
+    Timestamp.properties(read, physical, properties)
+    let timestamp_period = std.ffi.Ptr.from_raw<f32>(properties + 720).read()
     let priority = copy_to_arena(mut arena, 1.0f32)
     let queue_info = copy_to_arena(mut arena, DeviceQueueInfo {
         structure_type: 2, next: 0, flags: 0, family: family, count: 1, priorities: priority,
     })
     let extension = copy_to_arena(mut arena, std.ffi.CStr.as_ptr(c"VK_KHR_swapchain"))
     let batching_requested = (std.sys.Env.var("BLOODYMOD_TERRAIN_DRAWS") ?? "") == "batched"
-    let features = if batching_requested { batch_features(mut arena, resolver, instance, physical) } else { 0 }
+    let features = if batching_requested { batch_features(mut arena, resolver, instance, physical, properties) } else { 0 }
     let device_info = copy_to_arena(mut arena, DeviceInfo {
         structure_type: 3, next: features, flags: 0, queue_count: 1, queues: queue_info,
         layer_count: 0, layers: 0, extension_count: 1, extensions: extension, features: 0,
@@ -127,12 +131,15 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
     let handle = 0u64
     check(Draw.create(create_device, physical, device_info, 0, mut handle))?
     errdefer Draw.destroy_device(destroy_device, handle, 0)
-    let device = Device { handle: handle, resolver: device_resolver }
-    let get_queue = device_proc(device, c"vkGetDeviceQueue")?
+    let device = Device {
+        handle: handle, dispatch: load_device_dispatch(device_resolver, handle, true, timestamp_bits != 0, features != 0)?,
+        memory: read_memory_types(mut arena, resolver, instance, physical)?,
+    }
+    let get_queue = device.dispatch.get_device_queue
     let queue = 0u64
     Draw.queue(get_queue, handle, family, 0, mut queue)
     let _ = required(queue)?
-    let destroy_shader = device_proc(device, c"vkDestroyShaderModule")?
+    let destroy_shader = device.dispatch.destroy_shader_module
     let (vertex, fragment) = verify_shaders(mut arena, device, shader_path, VERTEX, FRAGMENT)?
     errdefer {
         Draw.destroy(destroy_shader, handle, vertex, 0)
@@ -148,8 +155,10 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
         std.sys.Stdio.eprintln("Vulkan terrain batching unavailable, using direct indexed draws")
     }
     WindowRenderer {
-        library: library, resolver: resolver, instance: instance, surface: surface, physical: physical,
-        device: device, queue: queue, family: family, vertex: vertex, fragment: fragment,
+        library: library, destroy_instance: destroy_instance, destroy_surface: destroy_surface, destroy_device: destroy_device,
+        surface_formats: surface_formats, surface_capabilities: surface_capabilities,
+        instance: instance, surface: surface, physical: physical,
+        device: move device, queue: queue, family: family, vertex: vertex, fragment: fragment,
         swapchain: 0, width: 0, height: 0, format: 0, pass: 0, layout: 0, pipeline: 0,
         atlas: .None, atlas_binding: .None,
         terrain_vertex: terrain_vertex, terrain_fragment: terrain_fragment, terrain_layout: 0,
@@ -161,26 +170,24 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
     }
 }
 
-priv fn drop_device_object(device: Device, name: std.ffi.CStr, object: u64) needs { Vulkan, Draw } {
-    if object == 0 { return }
-    let address = Vulkan.proc(device.resolver, device.handle, name)
-    if address != 0 { Draw.destroy(address, device.handle, object, 0) }
+priv fn drop_device_object(device: Device, address: u64, object: u64) needs { Draw } {
+    if object != 0 { Draw.destroy(address, device.handle, object, 0) }
 }
 
 priv fn drop_swapchain(mut window: WindowRenderer) needs { Vulkan, Draw } {
     for target in window.targets {
-        drop_device_object(window.device, c"vkDestroyFramebuffer", target.framebuffer)
-        drop_device_object(window.device, c"vkDestroyImageView", target.view)
-        drop_device_object(window.device, c"vkDestroySemaphore", target.finished)
+        drop_device_object(window.device, window.device.dispatch.destroy_framebuffer, target.framebuffer)
+        drop_device_object(window.device, window.device.dispatch.destroy_image_view, target.view)
+        drop_device_object(window.device, window.device.dispatch.destroy_semaphore, target.finished)
         destroy_image(window.device, target.depth)
     }
     window.targets.clear()
-    drop_device_object(window.device, c"vkDestroyPipeline", window.terrain_pipeline)
-    drop_device_object(window.device, c"vkDestroyPipelineLayout", window.terrain_layout)
-    drop_device_object(window.device, c"vkDestroyPipeline", window.pipeline)
-    drop_device_object(window.device, c"vkDestroyPipelineLayout", window.layout)
-    drop_device_object(window.device, c"vkDestroyRenderPass", window.pass)
-    drop_device_object(window.device, c"vkDestroySwapchainKHR", window.swapchain)
+    drop_device_object(window.device, window.device.dispatch.destroy_pipeline, window.terrain_pipeline)
+    drop_device_object(window.device, window.device.dispatch.destroy_pipeline_layout, window.terrain_layout)
+    drop_device_object(window.device, window.device.dispatch.destroy_pipeline, window.pipeline)
+    drop_device_object(window.device, window.device.dispatch.destroy_pipeline_layout, window.layout)
+    drop_device_object(window.device, window.device.dispatch.destroy_render_pass, window.pass)
+    drop_device_object(window.device, window.device.dispatch.destroy_swapchain_khr, window.swapchain)
     window.swapchain = 0
     window.pipeline = 0
     window.layout = 0
@@ -190,18 +197,16 @@ priv fn drop_swapchain(mut window: WindowRenderer) needs { Vulkan, Draw } {
 }
 
 priv fn close_window_renderer(move window: WindowRenderer) needs { Vulkan, Draw, Buffer, Loader } {
-    let idle = Vulkan.proc(window.device.resolver, window.device.handle, c"vkQueueWaitIdle")
-    if idle != 0 { let _ = Draw.wait_idle(idle, window.queue) }
+    let _ = Draw.wait_idle(window.device.dispatch.queue_wait_idle, window.queue)
     window.completed = window.submitted
     drop_swapchain(mut window)
     for frame in window.frames {
-        drop_device_object(window.device, c"vkDestroyFence", frame.fence)
-        drop_device_object(window.device, c"vkDestroySemaphore", frame.acquire)
-        drop_device_object(window.device, c"vkDestroyCommandPool", frame.pool)
-        drop_device_object(window.device, c"vkDestroyQueryPool", frame.query)
+        drop_device_object(window.device, window.device.dispatch.destroy_fence, frame.fence)
+        drop_device_object(window.device, window.device.dispatch.destroy_semaphore, frame.acquire)
+        drop_device_object(window.device, window.device.dispatch.destroy_command_pool, frame.pool)
+        drop_device_object(window.device, window.device.dispatch.destroy_query_pool, frame.query)
         if frame.batch is .Some(batch) {
-            let unmap = Vulkan.proc(window.device.resolver, window.device.handle, c"vkUnmapMemory")
-            Buffer.unmap(unmap, window.device.handle, batch.allocation.memory)
+            Buffer.unmap(window.device.dispatch.unmap_memory, window.device.handle, batch.allocation.memory)
             destroy_buffer(window.device, batch.allocation)
         }
     }
@@ -210,22 +215,19 @@ priv fn close_window_renderer(move window: WindowRenderer) needs { Vulkan, Draw,
     if window.terrain_indices is .Some(indices) { destroy_buffer(window.device, indices) }
     if window.atlas_binding is .Some(binding) { destroy_atlas_binding(window.device, binding) }
     if window.atlas is .Some(atlas) { destroy_image(window.device, atlas) }
-    drop_device_object(window.device, c"vkDestroyShaderModule", window.fragment)
-    drop_device_object(window.device, c"vkDestroyShaderModule", window.vertex)
-    drop_device_object(window.device, c"vkDestroyShaderModule", window.terrain_vertex)
-    drop_device_object(window.device, c"vkDestroyShaderModule", window.terrain_fragment)
-    let destroy_device = Vulkan.proc(window.resolver, window.instance, c"vkDestroyDevice")
-    let destroy_surface = Vulkan.proc(window.resolver, window.instance, c"vkDestroySurfaceKHR")
-    let destroy_instance = Vulkan.proc(window.resolver, window.instance, c"vkDestroyInstance")
-    Draw.destroy_device(destroy_device, window.device.handle, 0)
-    Draw.destroy(destroy_surface, window.instance, window.surface, 0)
-    Vulkan.destroy(destroy_instance, window.instance, 0)
+    drop_device_object(window.device, window.device.dispatch.destroy_shader_module, window.fragment)
+    drop_device_object(window.device, window.device.dispatch.destroy_shader_module, window.vertex)
+    drop_device_object(window.device, window.device.dispatch.destroy_shader_module, window.terrain_vertex)
+    drop_device_object(window.device, window.device.dispatch.destroy_shader_module, window.terrain_fragment)
+    Draw.destroy_device(window.destroy_device, window.device.handle, 0)
+    Draw.destroy(window.destroy_surface, window.instance, window.surface, 0)
+    Vulkan.destroy(window.destroy_instance, window.instance, 0)
     let _ = Loader.close(window.library)
 }
 
 priv fn surface_format(mut arena: std.arena.SlabArena, window: WindowRenderer) -> SurfaceFormat
     needs { Vulkan, Wsi, std.Unsafe } fails { DrawError } {
-    let query = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceSurfaceFormatsKHR"))?
+    let query = window.surface_formats
     let count = 0u32
     check(Wsi.formats(query, window.physical, window.surface, mut count, 0))?
     if count == 0 || count > 256 { fail .FailedCall }
@@ -247,7 +249,7 @@ priv fn surface_format(mut arena: std.arena.SlabArena, window: WindowRenderer) -
 priv fn configure_window(mut arena: std.arena.SlabArena, mut window: WindowRenderer, width: u32, height: u32)
     needs { Vulkan, Wsi, Draw, Buffer, std.Unsafe } fails { DrawError } {
     let caps_address = arena.alloc_bytes(std.mem.size_of<SurfaceCapabilities>(), std.mem.align_of<SurfaceCapabilities>())
-    let caps_proc = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))?
+    let caps_proc = window.surface_capabilities
     let status = Wsi.capabilities(caps_proc, window.physical, window.surface, caps_address)
     if status == OUT_OF_DATE { fail .SurfaceUnavailable }
     check(status)?
@@ -258,7 +260,7 @@ priv fn configure_window(mut arena: std.arena.SlabArena, mut window: WindowRende
     if (caps.usage & 16) == 0 || (caps.alpha & 1) == 0 { fail .FailedCall }
     let format = surface_format(mut arena, window)?
     if window.swapchain != 0 {
-        check(Draw.wait_idle(device_proc(window.device, c"vkQueueWaitIdle")?, window.queue))?
+        check(Draw.wait_idle(window.device.dispatch.queue_wait_idle, window.queue))?
         window.completed = window.submitted
         collect_retired(mut window)
         for i in 0..window.frames.len() {
@@ -278,7 +280,7 @@ priv fn configure_window(mut arena: std.arena.SlabArena, mut window: WindowRende
         transform: caps.transform, alpha: 1, mode: 2, clipped: 1, old_swapchain: 0,
     })
     let swapchain = 0u64
-    let created = Draw.create(device_proc(window.device, c"vkCreateSwapchainKHR")?, window.device.handle, swapchain_info, 0, mut swapchain)
+    let created = Draw.create(window.device.dispatch.create_swapchain_khr, window.device.handle, swapchain_info, 0, mut swapchain)
     if created == OUT_OF_DATE { fail .SurfaceUnavailable }
     check(created)?
     window.swapchain = required(swapchain)?
@@ -316,11 +318,11 @@ priv fn build_color_pipeline(mut arena: std.arena.SlabArena, mut window: WindowR
         structure_type: 38, next: 0, flags: 0, attachment_count: 2, attachments: attachments,
         subpass_count: 1, subpasses: subpass, dependency_count: 0, dependencies: 0,
     })
-    window.pass = device_create(window.device, device_proc(window.device, c"vkCreateRenderPass")?, info)?
+    window.pass = device_create(window.device, window.device.dispatch.create_render_pass, info)?
     let layout_info = copy_to_arena(mut arena, PipelineLayoutInfo {
         structure_type: 30, next: 0, flags: 0, set_count: 0, sets: 0, push_count: 0, pushes: 0,
     })
-    window.layout = device_create(window.device, device_proc(window.device, c"vkCreatePipelineLayout")?, layout_info)?
+    window.layout = device_create(window.device, window.device.dispatch.create_pipeline_layout, layout_info)?
     window.pipeline = make_pipeline(mut arena, window.device, window.pass, window.layout, window.vertex,
         .Some(ColorTarget { fragment: window.fragment, width: window.width, height: window.height }), false, false)?
 }

@@ -25,13 +25,13 @@ priv fn timestamp_pool(mut arena: std.arena.SlabArena, window: WindowRenderer) -
     let info = copy_to_arena(mut arena, TimestampPoolInfo {
         structure_type: 11, next: 0, flags: 0, query_type: 2, count: 2, statistics: 0,
     })
-    device_create(window.device, device_proc(window.device, c"vkCreateQueryPool")?, info)?
+    device_create(window.device, window.device.dispatch.create_query_pool, info)?
 }
 
 priv fn elapsed_terrain(mut arena: std.arena.SlabArena, window: WindowRenderer, pool: u64) -> u64
     needs { Vulkan, Timestamp, std.Unsafe } fails { DrawError } {
     let result = arena.alloc_bytes(16, 8)
-    let get = device_proc(window.device, c"vkGetQueryPoolResults")?
+    let get = window.device.dispatch.get_query_pool_results
     check(Timestamp.results(get, window.device.handle, pool, 0, 2, 16, result, 8, 1))?
     let values = std.ffi.Ptr.from_raw<u64>(result)
     let start = values.read_at(0)

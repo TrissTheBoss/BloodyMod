@@ -106,13 +106,12 @@ priv fn store_section(mut arena: std.arena.SlabArena, mut window: WindowRenderer
         }
     }
     if existing >= MAX_RESIDENT_SECTIONS { fail .FailedCall }
-    let properties = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceMemoryProperties"))?
     let opaque: Option<TerrainBuffer> = if mesh.opaque.is_empty() { .None } else {
-        .Some(upload_terrain(mut arena, window.device, window.physical, properties, mesh.opaque, window.terrain_batched)?)
+        .Some(upload_terrain(mut arena, window.device, mesh.opaque, window.terrain_batched)?)
     }
     errdefer { if opaque is .Some(geometry) { destroy_terrain_buffer(window.device, geometry) } }
     let cutout: Option<TerrainBuffer> = if mesh.cutout.is_empty() { .None } else {
-        .Some(upload_terrain(mut arena, window.device, window.physical, properties, mesh.cutout, window.terrain_batched)?)
+        .Some(upload_terrain(mut arena, window.device, mesh.cutout, window.terrain_batched)?)
     }
     let replacement = ResidentSection { origin: origin, opaque: opaque, cutout: cutout }
     if existing == window.sections.len() {
@@ -135,8 +134,8 @@ priv fn build_terrain_pipeline(mut arena: std.arena.SlabArena, mut window: Windo
     let layout_info = copy_to_arena(mut arena, PipelineLayoutInfo {
         structure_type: 30, next: 0, flags: 0, set_count: 1, sets: sets, push_count: 1, pushes: range,
     })
-    let layout = device_create(window.device, device_proc(window.device, c"vkCreatePipelineLayout")?, layout_info)?
-    errdefer drop_device_object(window.device, c"vkDestroyPipelineLayout", layout)
+    let layout = device_create(window.device, window.device.dispatch.create_pipeline_layout, layout_info)?
+    errdefer drop_device_object(window.device, window.device.dispatch.destroy_pipeline_layout, layout)
     let pipeline = make_pipeline(mut arena, window.device, window.pass, layout, window.terrain_vertex,
         .Some(ColorTarget { fragment: window.terrain_fragment, width: window.width, height: window.height }), true, window.terrain_batched)?
     window.terrain_layout = layout
@@ -186,20 +185,19 @@ priv fn draw_resident(mut arena: std.arena.SlabArena, window: WindowRenderer, co
     let .Some(camera) = window.camera else { return }
     let .Some(binding) = window.atlas_binding else { return }
     let .Some(indices) = window.terrain_indices else { return }
-    let device = window.device
-    Draw.bind(device_proc(device, c"vkCmdBindPipeline")?, command, 0, window.terrain_pipeline)
+    Draw.bind(window.device.dispatch.cmd_bind_pipeline, command, 0, window.terrain_pipeline)
     let descriptor = binding.set
     let sets = copy_to_arena(mut arena, move descriptor)
-    Descriptor.bind(device_proc(device, c"vkCmdBindDescriptorSets")?, command, 0, window.terrain_layout, 0, 1, sets, 0, 0)
-    Buffer.bind_indices(device_proc(device, c"vkCmdBindIndexBuffer")?, command, indices.buffer, 0, INDEX_TYPE_UINT32)
+    Descriptor.bind(window.device.dispatch.cmd_bind_descriptor_sets, command, 0, window.terrain_layout, 0, 1, sets, 0, 0)
+    Buffer.bind_indices(window.device.dispatch.cmd_bind_index_buffer, command, indices.buffer, 0, INDEX_TYPE_UINT32)
     if batch is .Some(frame) {
         draw_terrain_batch(mut arena, window, command, frame, camera, mut workload)?
         return
     }
     let api = TerrainDispatch {
-        push: device_proc(device, c"vkCmdPushConstants")?,
-        vertices: device_proc(device, c"vkCmdBindVertexBuffers")?,
-        draw: device_proc(device, c"vkCmdDrawIndexed")?,
+        push: window.device.dispatch.cmd_push_constants,
+        vertices: window.device.dispatch.cmd_bind_vertex_buffers,
+        draw: window.device.dispatch.cmd_draw_indexed,
     }
     let offsets = copy_to_arena(mut arena, 0u64)
     for layer in 0..2 {

@@ -1,9 +1,9 @@
 namespace vulkan_probe
 
-@derive(Copy)
 priv struct Device {
     priv handle: u64
-    priv resolver: u64
+    priv dispatch: DeviceDispatch
+    priv memory: MemoryTypes
 }
 
 @derive(Copy)
@@ -54,10 +54,6 @@ priv extern service Draw {
     @indirect fn end(address: u64, command: u64) -> i32
     @indirect fn submit(address: u64, queue: u64, count: u32, info: u64, fence: u64) -> i32
     @indirect fn wait_idle(address: u64, queue: u64) -> i32
-}
-
-priv fn device_proc(device: Device, name: std.ffi.CStr) -> u64 needs { Vulkan } fails { DrawError } {
-    required(Vulkan.proc(device.resolver, device.handle, name))?
 }
 
 priv fn device_create(device: Device, address: u64, info: u64) -> u64 needs { Draw } fails { DrawError } {
@@ -111,21 +107,23 @@ priv fn draw_probe(mut arena: std.arena.SlabArena, resolver: u64, instance: u64,
     let handle = 0u64
     check(Draw.create(create_device, physical, device_info, 0, mut handle))?
     defer Draw.destroy_device(destroy_device, handle, 0)
-    let device = Device { handle: handle, resolver: device_resolver }
-    let get_queue = device_proc(device, c"vkGetDeviceQueue")?
+    let device = Device {
+        handle: handle, dispatch: load_device_dispatch(device_resolver, handle, false, false, false)?,
+        memory: read_memory_types(mut arena, resolver, instance, physical)?,
+    }
+    let get_queue = device.dispatch.get_device_queue
     let queue = 0u64
     Draw.queue(get_queue, handle, family, 0, mut queue)
     let _ = required(queue)?
-    let shader_destroy = device_proc(device, c"vkDestroyShaderModule")?
+    let shader_destroy = device.dispatch.destroy_shader_module
     let file = std.ffi.CStr.from_str(shader_path) catch { std.Malformed { .. } => fail .InvalidShader }
     let (vertex, fragment) = verify_shaders(mut arena, device, file, TERRAIN_PROBE_VERTEX, FRAGMENT)?
     defer Draw.destroy(shader_destroy, handle, vertex, 0)
     defer Draw.destroy(shader_destroy, handle, fragment, 0)
     let mesh = terrain_probe_mesh()?
-    let properties = required(Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceMemoryProperties"))?
-    let buffer = upload_terrain(mut arena, device, physical, properties, mesh.opaque, false)?
+    let buffer = upload_terrain(mut arena, device, mesh.opaque, false)?
     defer destroy_terrain_buffer(device, buffer)
-    let indices = create_quad_indices(mut arena, device, physical, properties, 1)?
+    let indices = create_quad_indices(mut arena, device, 1)?
     defer destroy_buffer(device, indices)
     submit_terrain(mut arena, device, family, queue, vertex, buffer, indices.buffer)?
 }
@@ -218,7 +216,7 @@ priv fn make_pipeline(mut arena: std.arena.SlabArena, device: Device, pass: u64,
         rasterization: rasterization, multisample: multisample, depth_stencil: depth, blend: blend, dynamic: 0,
         layout: layout, render_pass: pass, subpass: 0, base_handle: 0, base_index: -1,
     })
-    let create = device_proc(device, c"vkCreateGraphicsPipelines")?
+    let create = device.dispatch.create_graphics_pipelines
     let pipeline = 0u64
     check(Draw.pipeline(create, device.handle, 0, 1, info, 0, mut pipeline))?
     required(pipeline)?
@@ -234,38 +232,38 @@ priv fn submit_terrain(mut arena: std.arena.SlabArena, device: Device, family: u
         structure_type: 38, next: 0, flags: 0, attachment_count: 0, attachments: 0,
         subpass_count: 1, subpasses: subpass, dependency_count: 0, dependencies: 0,
     })
-    let destroy_pass = device_proc(device, c"vkDestroyRenderPass")?
-    let pass = device_create(device, device_proc(device, c"vkCreateRenderPass")?, pass_info)?
+    let destroy_pass = device.dispatch.destroy_render_pass
+    let pass = device_create(device, device.dispatch.create_render_pass, pass_info)?
     defer Draw.destroy(destroy_pass, device.handle, pass, 0)
 
     let framebuffer_info = copy_to_arena(mut arena, FramebufferInfo {
         structure_type: 37, next: 0, flags: 0, render_pass: pass, attachment_count: 0,
         attachments: 0, width: 1, height: 1, layers: 1,
     })
-    let destroy_framebuffer = device_proc(device, c"vkDestroyFramebuffer")?
-    let framebuffer = device_create(device, device_proc(device, c"vkCreateFramebuffer")?, framebuffer_info)?
+    let destroy_framebuffer = device.dispatch.destroy_framebuffer
+    let framebuffer = device_create(device, device.dispatch.create_framebuffer, framebuffer_info)?
     defer Draw.destroy(destroy_framebuffer, device.handle, framebuffer, 0)
 
     let layout_info = copy_to_arena(mut arena, PipelineLayoutInfo {
         structure_type: 30, next: 0, flags: 0, set_count: 0, sets: 0, push_count: 0, pushes: 0,
     })
-    let destroy_layout = device_proc(device, c"vkDestroyPipelineLayout")?
-    let layout = device_create(device, device_proc(device, c"vkCreatePipelineLayout")?, layout_info)?
+    let destroy_layout = device.dispatch.destroy_pipeline_layout
+    let layout = device_create(device, device.dispatch.create_pipeline_layout, layout_info)?
     defer Draw.destroy(destroy_layout, device.handle, layout, 0)
-    let destroy_pipeline = device_proc(device, c"vkDestroyPipeline")?
+    let destroy_pipeline = device.dispatch.destroy_pipeline
     let pipeline = make_pipeline(mut arena, device, pass, layout, shader, .None, true, false)?
     defer Draw.destroy(destroy_pipeline, device.handle, pipeline, 0)
 
     let pool_info = copy_to_arena(mut arena, CommandPoolInfo {
         structure_type: 39, next: 0, flags: 0, family: family,
     })
-    let destroy_pool = device_proc(device, c"vkDestroyCommandPool")?
-    let pool = device_create(device, device_proc(device, c"vkCreateCommandPool")?, pool_info)?
+    let destroy_pool = device.dispatch.destroy_command_pool
+    let pool = device_create(device, device.dispatch.create_command_pool, pool_info)?
     defer Draw.destroy(destroy_pool, device.handle, pool, 0)
     let allocate_info = copy_to_arena(mut arena, CommandAllocateInfo {
         structure_type: 40, next: 0, pool: pool, level: 0, count: 1,
     })
-    let allocate = device_proc(device, c"vkAllocateCommandBuffers")?
+    let allocate = device.dispatch.allocate_command_buffers
     let command = 0u64
     check(Draw.allocate(allocate, device.handle, allocate_info, mut command))?
     record_triangle(mut arena, device, command, RenderPassBeginInfo {
@@ -278,8 +276,8 @@ priv fn submit_terrain(mut arena: std.arena.SlabArena, device: Device, family: u
         structure_type: 4, next: 0, wait_count: 0, wait_semaphores: 0, wait_stages: 0,
         buffer_count: 1, buffers: buffers, signal_count: 0, signal_semaphores: 0,
     })
-    let submit = device_proc(device, c"vkQueueSubmit")?
-    let idle = device_proc(device, c"vkQueueWaitIdle")?
+    let submit = device.dispatch.queue_submit
+    let idle = device.dispatch.queue_wait_idle
     check(Draw.submit(submit, queue, 1, info, 0))?
     check(Draw.wait_idle(idle, queue))?
     std.sys.Stdio.eprintln("Vulkan indexed draw from Blood terrain vertex buffer completed (rasterizer discard)")
@@ -291,23 +289,23 @@ priv fn record_triangle(mut arena: std.arena.SlabArena, device: Device, command:
         structure_type: 42, next: 0, flags: 1, inheritance: 0,
     })
     let pass_info = copy_to_arena(mut arena, move render)
-    let begin = device_proc(device, c"vkBeginCommandBuffer")?
-    let begin_pass = device_proc(device, c"vkCmdBeginRenderPass")?
-    let bind = device_proc(device, c"vkCmdBindPipeline")?
-    let draw = device_proc(device, c"vkCmdDraw")?
-    let end_pass = device_proc(device, c"vkCmdEndRenderPass")?
-    let end = device_proc(device, c"vkEndCommandBuffer")?
+    let begin = device.dispatch.begin_command_buffer
+    let begin_pass = device.dispatch.cmd_begin_render_pass
+    let bind = device.dispatch.cmd_bind_pipeline
+    let draw = device.dispatch.cmd_draw
+    let end_pass = device.dispatch.cmd_end_render_pass
+    let end = device.dispatch.end_command_buffer
     check(Draw.begin(begin, command, begin_info))?
     Draw.begin_pass(begin_pass, command, pass_info, 0)
     Draw.bind(bind, command, 0, pipeline)
     if terrain is .Some((geometry, indices)) {
-        let bind_vertices = device_proc(device, c"vkCmdBindVertexBuffers")?
+        let bind_vertices = device.dispatch.cmd_bind_vertex_buffers
         let buffer = geometry.buffer
         let buffers = copy_to_arena(mut arena, move buffer)
         let offsets = copy_to_arena(mut arena, 0u64)
         Buffer.bind_vertices(bind_vertices, command, 0, 1, buffers, offsets)
-        Buffer.bind_indices(device_proc(device, c"vkCmdBindIndexBuffer")?, command, indices, 0, INDEX_TYPE_UINT32)
-        Draw.draw_indexed(device_proc(device, c"vkCmdDrawIndexed")?, command, geometry.vertices / 4 * 6, 1, 0, 0, 0)
+        Buffer.bind_indices(device.dispatch.cmd_bind_index_buffer, command, indices, 0, INDEX_TYPE_UINT32)
+        Draw.draw_indexed(device.dispatch.cmd_draw_indexed, command, geometry.vertices / 4 * 6, 1, 0, 0, 0)
     } else {
         Draw.draw(draw, command, 3, 1, 0, 0)
     }

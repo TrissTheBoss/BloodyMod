@@ -1,0 +1,152 @@
+namespace vulkan_probe
+
+priv struct DeviceDispatch {
+    priv acquire_next_image_khr: u64
+    priv allocate_command_buffers: u64
+    priv allocate_descriptor_sets: u64
+    priv allocate_memory: u64
+    priv begin_command_buffer: u64
+    priv bind_buffer_memory: u64
+    priv bind_image_memory: u64
+    priv cmd_begin_render_pass: u64
+    priv cmd_bind_descriptor_sets: u64
+    priv cmd_bind_index_buffer: u64
+    priv cmd_bind_pipeline: u64
+    priv cmd_bind_vertex_buffers: u64
+    priv cmd_copy_buffer_to_image: u64
+    priv cmd_copy_image_to_buffer: u64
+    priv cmd_draw: u64
+    priv cmd_draw_indexed: u64
+    priv cmd_draw_indexed_indirect: u64
+    priv cmd_end_render_pass: u64
+    priv cmd_pipeline_barrier: u64
+    priv cmd_push_constants: u64
+    priv cmd_reset_query_pool: u64
+    priv cmd_write_timestamp: u64
+    priv create_buffer: u64
+    priv create_command_pool: u64
+    priv create_descriptor_pool: u64
+    priv create_descriptor_set_layout: u64
+    priv create_fence: u64
+    priv create_framebuffer: u64
+    priv create_graphics_pipelines: u64
+    priv create_image: u64
+    priv create_image_view: u64
+    priv create_pipeline_layout: u64
+    priv create_query_pool: u64
+    priv create_render_pass: u64
+    priv create_sampler: u64
+    priv create_semaphore: u64
+    priv create_shader_module: u64
+    priv create_swapchain_khr: u64
+    priv destroy_buffer: u64
+    priv destroy_command_pool: u64
+    priv destroy_descriptor_pool: u64
+    priv destroy_descriptor_set_layout: u64
+    priv destroy_fence: u64
+    priv destroy_framebuffer: u64
+    priv destroy_image: u64
+    priv destroy_image_view: u64
+    priv destroy_pipeline: u64
+    priv destroy_pipeline_layout: u64
+    priv destroy_query_pool: u64
+    priv destroy_render_pass: u64
+    priv destroy_sampler: u64
+    priv destroy_semaphore: u64
+    priv destroy_shader_module: u64
+    priv destroy_swapchain_khr: u64
+    priv end_command_buffer: u64
+    priv free_memory: u64
+    priv get_buffer_device_address: u64
+    priv get_buffer_memory_requirements: u64
+    priv get_device_queue: u64
+    priv get_image_memory_requirements: u64
+    priv get_query_pool_results: u64
+    priv get_swapchain_images_khr: u64
+    priv map_memory: u64
+    priv queue_present_khr: u64
+    priv queue_submit: u64
+    priv queue_wait_idle: u64
+    priv reset_command_pool: u64
+    priv reset_fences: u64
+    priv unmap_memory: u64
+    priv update_descriptor_sets: u64
+    priv wait_for_fences: u64
+}
+
+priv fn load_device_dispatch(resolver: u64, handle: u64, surface: bool, timestamps: bool, batched: bool) -> DeviceDispatch
+    needs { Vulkan } fails { DrawError } {
+    DeviceDispatch {
+        acquire_next_image_khr: if surface { required(Vulkan.proc(resolver, handle, c"vkAcquireNextImageKHR"))? } else { 0 },
+        allocate_command_buffers: required(Vulkan.proc(resolver, handle, c"vkAllocateCommandBuffers"))?,
+        allocate_descriptor_sets: required(Vulkan.proc(resolver, handle, c"vkAllocateDescriptorSets"))?,
+        allocate_memory: required(Vulkan.proc(resolver, handle, c"vkAllocateMemory"))?,
+        begin_command_buffer: required(Vulkan.proc(resolver, handle, c"vkBeginCommandBuffer"))?,
+        bind_buffer_memory: required(Vulkan.proc(resolver, handle, c"vkBindBufferMemory"))?,
+        bind_image_memory: required(Vulkan.proc(resolver, handle, c"vkBindImageMemory"))?,
+        cmd_begin_render_pass: required(Vulkan.proc(resolver, handle, c"vkCmdBeginRenderPass"))?,
+        cmd_bind_descriptor_sets: required(Vulkan.proc(resolver, handle, c"vkCmdBindDescriptorSets"))?,
+        cmd_bind_index_buffer: required(Vulkan.proc(resolver, handle, c"vkCmdBindIndexBuffer"))?,
+        cmd_bind_pipeline: required(Vulkan.proc(resolver, handle, c"vkCmdBindPipeline"))?,
+        cmd_bind_vertex_buffers: required(Vulkan.proc(resolver, handle, c"vkCmdBindVertexBuffers"))?,
+        cmd_copy_buffer_to_image: required(Vulkan.proc(resolver, handle, c"vkCmdCopyBufferToImage"))?,
+        cmd_copy_image_to_buffer: required(Vulkan.proc(resolver, handle, c"vkCmdCopyImageToBuffer"))?,
+        cmd_draw: required(Vulkan.proc(resolver, handle, c"vkCmdDraw"))?,
+        cmd_draw_indexed: required(Vulkan.proc(resolver, handle, c"vkCmdDrawIndexed"))?,
+        cmd_draw_indexed_indirect: if batched { required(Vulkan.proc(resolver, handle, c"vkCmdDrawIndexedIndirect"))? } else { 0 },
+        cmd_end_render_pass: required(Vulkan.proc(resolver, handle, c"vkCmdEndRenderPass"))?,
+        cmd_pipeline_barrier: required(Vulkan.proc(resolver, handle, c"vkCmdPipelineBarrier"))?,
+        cmd_push_constants: required(Vulkan.proc(resolver, handle, c"vkCmdPushConstants"))?,
+        cmd_reset_query_pool: if timestamps { required(Vulkan.proc(resolver, handle, c"vkCmdResetQueryPool"))? } else { 0 },
+        cmd_write_timestamp: if timestamps { required(Vulkan.proc(resolver, handle, c"vkCmdWriteTimestamp"))? } else { 0 },
+        create_buffer: required(Vulkan.proc(resolver, handle, c"vkCreateBuffer"))?,
+        create_command_pool: required(Vulkan.proc(resolver, handle, c"vkCreateCommandPool"))?,
+        create_descriptor_pool: required(Vulkan.proc(resolver, handle, c"vkCreateDescriptorPool"))?,
+        create_descriptor_set_layout: required(Vulkan.proc(resolver, handle, c"vkCreateDescriptorSetLayout"))?,
+        create_fence: required(Vulkan.proc(resolver, handle, c"vkCreateFence"))?,
+        create_framebuffer: required(Vulkan.proc(resolver, handle, c"vkCreateFramebuffer"))?,
+        create_graphics_pipelines: required(Vulkan.proc(resolver, handle, c"vkCreateGraphicsPipelines"))?,
+        create_image: required(Vulkan.proc(resolver, handle, c"vkCreateImage"))?,
+        create_image_view: required(Vulkan.proc(resolver, handle, c"vkCreateImageView"))?,
+        create_pipeline_layout: required(Vulkan.proc(resolver, handle, c"vkCreatePipelineLayout"))?,
+        create_query_pool: if timestamps { required(Vulkan.proc(resolver, handle, c"vkCreateQueryPool"))? } else { 0 },
+        create_render_pass: required(Vulkan.proc(resolver, handle, c"vkCreateRenderPass"))?,
+        create_sampler: required(Vulkan.proc(resolver, handle, c"vkCreateSampler"))?,
+        create_semaphore: required(Vulkan.proc(resolver, handle, c"vkCreateSemaphore"))?,
+        create_shader_module: required(Vulkan.proc(resolver, handle, c"vkCreateShaderModule"))?,
+        create_swapchain_khr: if surface { required(Vulkan.proc(resolver, handle, c"vkCreateSwapchainKHR"))? } else { 0 },
+        destroy_buffer: required(Vulkan.proc(resolver, handle, c"vkDestroyBuffer"))?,
+        destroy_command_pool: required(Vulkan.proc(resolver, handle, c"vkDestroyCommandPool"))?,
+        destroy_descriptor_pool: required(Vulkan.proc(resolver, handle, c"vkDestroyDescriptorPool"))?,
+        destroy_descriptor_set_layout: required(Vulkan.proc(resolver, handle, c"vkDestroyDescriptorSetLayout"))?,
+        destroy_fence: required(Vulkan.proc(resolver, handle, c"vkDestroyFence"))?,
+        destroy_framebuffer: required(Vulkan.proc(resolver, handle, c"vkDestroyFramebuffer"))?,
+        destroy_image: required(Vulkan.proc(resolver, handle, c"vkDestroyImage"))?,
+        destroy_image_view: required(Vulkan.proc(resolver, handle, c"vkDestroyImageView"))?,
+        destroy_pipeline: required(Vulkan.proc(resolver, handle, c"vkDestroyPipeline"))?,
+        destroy_pipeline_layout: required(Vulkan.proc(resolver, handle, c"vkDestroyPipelineLayout"))?,
+        destroy_query_pool: if timestamps { required(Vulkan.proc(resolver, handle, c"vkDestroyQueryPool"))? } else { 0 },
+        destroy_render_pass: required(Vulkan.proc(resolver, handle, c"vkDestroyRenderPass"))?,
+        destroy_sampler: required(Vulkan.proc(resolver, handle, c"vkDestroySampler"))?,
+        destroy_semaphore: required(Vulkan.proc(resolver, handle, c"vkDestroySemaphore"))?,
+        destroy_shader_module: required(Vulkan.proc(resolver, handle, c"vkDestroyShaderModule"))?,
+        destroy_swapchain_khr: if surface { required(Vulkan.proc(resolver, handle, c"vkDestroySwapchainKHR"))? } else { 0 },
+        end_command_buffer: required(Vulkan.proc(resolver, handle, c"vkEndCommandBuffer"))?,
+        free_memory: required(Vulkan.proc(resolver, handle, c"vkFreeMemory"))?,
+        get_buffer_device_address: if batched { required(Vulkan.proc(resolver, handle, c"vkGetBufferDeviceAddress"))? } else { 0 },
+        get_buffer_memory_requirements: required(Vulkan.proc(resolver, handle, c"vkGetBufferMemoryRequirements"))?,
+        get_device_queue: required(Vulkan.proc(resolver, handle, c"vkGetDeviceQueue"))?,
+        get_image_memory_requirements: required(Vulkan.proc(resolver, handle, c"vkGetImageMemoryRequirements"))?,
+        get_query_pool_results: if timestamps { required(Vulkan.proc(resolver, handle, c"vkGetQueryPoolResults"))? } else { 0 },
+        get_swapchain_images_khr: if surface { required(Vulkan.proc(resolver, handle, c"vkGetSwapchainImagesKHR"))? } else { 0 },
+        map_memory: required(Vulkan.proc(resolver, handle, c"vkMapMemory"))?,
+        queue_present_khr: if surface { required(Vulkan.proc(resolver, handle, c"vkQueuePresentKHR"))? } else { 0 },
+        queue_submit: required(Vulkan.proc(resolver, handle, c"vkQueueSubmit"))?,
+        queue_wait_idle: required(Vulkan.proc(resolver, handle, c"vkQueueWaitIdle"))?,
+        reset_command_pool: required(Vulkan.proc(resolver, handle, c"vkResetCommandPool"))?,
+        reset_fences: required(Vulkan.proc(resolver, handle, c"vkResetFences"))?,
+        unmap_memory: required(Vulkan.proc(resolver, handle, c"vkUnmapMemory"))?,
+        update_descriptor_sets: required(Vulkan.proc(resolver, handle, c"vkUpdateDescriptorSets"))?,
+        wait_for_fences: required(Vulkan.proc(resolver, handle, c"vkWaitForFences"))?,
+    }
+}

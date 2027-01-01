@@ -175,8 +175,7 @@ pub fn terrain_atlas_upload(token: u64, width: u32, height: u32, pixels: [u8]) -
 priv fn replace_atlas(mut arena: std.arena.SlabArena, mut window: WindowRenderer, width: u32, height: u32, pixels: [u8])
     needs { Vulkan, Draw, Buffer, Image, Descriptor, std.Unsafe } fails { DrawError } {
     if window.terrain_indices.is_none() {
-        let properties = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceMemoryProperties"))?
-        window.terrain_indices = .Some(create_quad_indices(mut arena, window.device, window.physical, properties, MAX_SECTION_QUADS)?)
+        window.terrain_indices = .Some(create_quad_indices(mut arena, window.device, MAX_SECTION_QUADS)?)
     }
     let replacement = upload_atlas(mut arena, window, width, height, pixels)?
     errdefer destroy_image(window.device, replacement)

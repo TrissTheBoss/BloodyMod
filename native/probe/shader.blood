@@ -138,7 +138,7 @@ priv fn compile_shader(
     let info = copy_to_arena(mut arena, ShaderModuleInfo {
         structure_type: 16, next: 0, flags: 0, length: length, code: bytes,
     })
-    device_create(device, device_proc(device, c"vkCreateShaderModule")?, info)?
+    device_create(device, device.dispatch.create_shader_module, info)?
 }
 
 priv fn verify_shaders(mut arena: std.arena.SlabArena, device: Device, file: std.ffi.CStr, vertex_source: str, fragment_source: str) -> (u64, u64)
@@ -174,7 +174,7 @@ priv fn verify_shaders(mut arena: std.arena.SlabArena, device: Device, file: std
     defer Shaderc.release(release_options, options)
     Shaderc.set_target(set_target, options, 0, (1 << 22) | (2 << 12))
 
-    let destroy = device_proc(device, c"vkDestroyShaderModule")?
+    let destroy = device.dispatch.destroy_shader_module
     let vertex = compile_shader(mut arena, device, api, compiler, options, vertex_source, 0, c"probe.vert")?
     errdefer Draw.destroy(destroy, device.handle, vertex, 0)
     let fragment = compile_shader(mut arena, device, api, compiler, options, fragment_source, 1, c"probe.frag")?

@@ -78,14 +78,11 @@ priv extern service Batch {
     @indirect fn draw(address: u64, command: u64, buffer: u64, offset: u64, count: u32, stride: u32)
 }
 
-priv fn batch_features(mut arena: std.arena.SlabArena, resolver: u64, instance: u64, physical: u64) -> u64
-    needs { Vulkan, Batch, Timestamp, std.Unsafe } {
+priv fn batch_features(mut arena: std.arena.SlabArena, resolver: u64, instance: u64, physical: u64, properties: u64) -> u64
+    needs { Vulkan, Batch, std.Unsafe } {
     let query = Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceFeatures2")
-    let properties = Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceProperties")
-    if query == 0 || properties == 0 { return 0 }
-    let data = arena.alloc_bytes(824, 8)
-    Timestamp.properties(properties, physical, data)
-    let words = std.ffi.Ptr.from_raw<u32>(data)
+    if query == 0 { return 0 }
+    let words = std.ffi.Ptr.from_raw<u32>(properties)
     // apiVersion and limits.maxDrawIndirectCount, checked by layout_smoke.c.
     if words.read() < ((1u32 << 22) | (2u32 << 12)) || words.read_at(140).to_u64() < MAX_RESIDENT_SECTIONS { return 0 }
     let address = copy_to_arena(mut arena, BufferAddressFeatures {})
@@ -110,29 +107,27 @@ priv fn batch_features(mut arena: std.arena.SlabArena, resolver: u64, instance: 
 priv fn buffer_address(mut arena: std.arena.SlabArena, device: Device, buffer: u64) -> u64
     needs { Vulkan, Batch, std.Unsafe } fails { DrawError } {
     let info = copy_to_arena(mut arena, BufferAddressInfo { structure_type: 1000244001, next: 0, buffer: buffer })
-    required(Batch.buffer_address(device_proc(device, c"vkGetBufferDeviceAddress")?, device.handle, info))?
+    required(Batch.buffer_address(device.dispatch.get_buffer_device_address, device.handle, info))?
 }
 
 priv fn create_terrain_batch(mut arena: std.arena.SlabArena, window: WindowRenderer) -> TerrainBatch
     needs { Vulkan, Draw, Buffer, Batch, std.Unsafe } fails { DrawError } {
-    let device = window.device
-    let properties = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceMemoryProperties"))?
     let bytes = BATCH_DATA_BYTES + BATCH_CAPACITY * std.mem.size_of<IndirectDraw>()
-    let allocation = create_host_buffer(mut arena, device, window.physical, properties, bytes,
+    let allocation = create_host_buffer(mut arena, window.device, bytes,
         ADDRESS_BUFFER_USAGE | INDIRECT_BUFFER_USAGE, true)?
-    errdefer destroy_buffer(device, allocation)
-    let address = buffer_address(mut arena, device, allocation.buffer)?
-    let map = device_proc(device, c"vkMapMemory")?
+    errdefer destroy_buffer(window.device, allocation)
+    let address = buffer_address(mut arena, window.device, allocation.buffer)?
+    let map = window.device.dispatch.map_memory
     let mapped = 0u64
-    check(Buffer.map(map, device.handle, allocation.memory, 0, bytes, 0, mut mapped))?
+    check(Buffer.map(map, window.device.handle, allocation.memory, 0, bytes, 0, mut mapped))?
     TerrainBatch { allocation: allocation, mapped: mapped, address: address }
 }
 
 priv fn draw_terrain_batch(mut arena: std.arena.SlabArena, window: WindowRenderer, command: u64, batch: TerrainBatch,
     camera: TerrainCamera, mut sample: TerrainDrawSample)
     needs { Vulkan, Batch, Descriptor, std.Unsafe } fails { DrawError } {
-    let push = device_proc(window.device, c"vkCmdPushConstants")?
-    let draw = device_proc(window.device, c"vkCmdDrawIndexedIndirect")?
+    let push = window.device.dispatch.cmd_push_constants
+    let draw = window.device.dispatch.cmd_draw_indexed_indirect
     let table = std.ffi.MutPtr.from_raw<BatchDrawData>(batch.mapped)
     let commands = std.ffi.MutPtr.from_raw<IndirectDraw>(batch.mapped + BATCH_DATA_BYTES)
     let stride = std.mem.size_of<IndirectDraw>()

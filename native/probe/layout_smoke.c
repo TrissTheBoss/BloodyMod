@@ -21,6 +21,7 @@ _Static_assert(sizeof(VkMemoryRequirements) == 24, "VkMemoryRequirements size");
 _Static_assert(sizeof(VkMemoryAllocateInfo) == 32, "VkMemoryAllocateInfo size");
 _Static_assert(sizeof(VkPhysicalDeviceMemoryProperties) == 520, "VkPhysicalDeviceMemoryProperties size");
 _Static_assert(offsetof(VkPhysicalDeviceProperties, limits.maxDrawIndirectCount) == 560, "multi draw limit");
+_Static_assert(offsetof(VkPhysicalDeviceProperties, apiVersion) == 0, "physical device API version");
 _Static_assert(sizeof(VkPhysicalDeviceFeatures2) == 240, "feature chain size");
 _Static_assert(offsetof(VkPhysicalDeviceFeatures2, features) == 16, "core device features offset");
 _Static_assert(offsetof(VkPhysicalDeviceFeatures, multiDrawIndirect) == 36, "multi draw feature offset");

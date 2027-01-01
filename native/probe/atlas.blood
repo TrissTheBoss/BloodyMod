@@ -75,32 +75,30 @@ priv extern service Image {
 }
 
 priv fn destroy_image(device: Device, image: GpuImage) needs { Vulkan, Draw } {
-    drop_device_object(device, c"vkDestroyImageView", image.view)
-    drop_device_object(device, c"vkDestroyImage", image.image)
-    drop_device_object(device, c"vkFreeMemory", image.memory)
+    drop_device_object(device, device.dispatch.destroy_image_view, image.view)
+    drop_device_object(device, device.dispatch.destroy_image, image.image)
+    drop_device_object(device, device.dispatch.free_memory, image.memory)
 }
 
 priv fn upload_atlas(mut arena: std.arena.SlabArena, window: WindowRenderer, width: u32, height: u32, pixels: [u8]) -> GpuImage
     needs { Vulkan, Draw, Buffer, Image, std.Unsafe } fails { DrawError } {
-    let properties = required(Vulkan.proc(window.resolver, window.instance, c"vkGetPhysicalDeviceMemoryProperties"))?
-    let device = window.device
-    let staging = create_host_buffer(mut arena, device, window.physical, properties, pixels.len(), 1, false)?
-    defer destroy_buffer(device, staging)
-    fill_atlas_staging(device, staging, pixels)?
-    let atlas = allocate_image(mut arena, window, properties, width, height, 43, 7, 1)?
-    errdefer destroy_image(device, atlas)
+    let staging = create_host_buffer(mut arena, window.device, pixels.len(), 1, false)?
+    defer destroy_buffer(window.device, staging)
+    fill_atlas_staging(window.device, staging, pixels)?
+    let atlas = allocate_image(mut arena, window, width, height, 43, 7, 1)?
+    errdefer destroy_image(window.device, atlas)
     let sample = 0u64
     for i in 0..pixels.len() / 4 {
         if pixels[i * 4 + 3] != 0 { sample = i; break }
     }
-    let readback = create_host_buffer(mut arena, device, window.physical, properties, 4, 2, false)?
-    defer destroy_buffer(device, readback)
+    let readback = create_host_buffer(mut arena, window.device, 4, 2, false)?
+    defer destroy_buffer(window.device, readback)
     copy_atlas(mut arena, window, staging.buffer, atlas.image, width, height, readback.buffer, sample)?
-    let map = device_proc(device, c"vkMapMemory")?
-    let unmap = device_proc(device, c"vkUnmapMemory")?
+    let map = window.device.dispatch.map_memory
+    let unmap = window.device.dispatch.unmap_memory
     let mapped = 0u64
-    check(Buffer.map(map, device.handle, readback.memory, 0, 4, 0, mut mapped))?
-    defer Buffer.unmap(unmap, device.handle, readback.memory)
+    check(Buffer.map(map, window.device.handle, readback.memory, 0, 4, 0, mut mapped))?
+    defer Buffer.unmap(unmap, window.device.handle, readback.memory)
     let actual = std.ffi.Ptr.from_raw<u8>(required(mapped)?)
     for channel in 0..4 {
         if actual.read_at(channel) != pixels[sample * 4 + channel] { fail .FailedCall }
@@ -108,40 +106,39 @@ priv fn upload_atlas(mut arena: std.arena.SlabArena, window: WindowRenderer, wid
     atlas
 }
 
-priv fn allocate_image(mut arena: std.arena.SlabArena, window: WindowRenderer, properties: u64,
+priv fn allocate_image(mut arena: std.arena.SlabArena, window: WindowRenderer,
     width: u32, height: u32, format: i32, usage: u32, aspect: u32) -> GpuImage
     needs { Vulkan, Draw, Buffer, std.Unsafe } fails { DrawError } {
-    let device = window.device
     let info = copy_to_arena(mut arena, AtlasInfo {
         structure_type: 14, next: 0, flags: 0, image_type: 1, format: format, width: width, height: height,
         depth: 1, mips: 1, layers: 1, samples: 1, tiling: 0, usage: usage, sharing: 0,
         family_count: 0, families: 0, initial_layout: 0,
     })
-    let image = device_create(device, device_proc(device, c"vkCreateImage")?, info)?
+    let image = device_create(window.device, window.device.dispatch.create_image, info)?
     let memory = 0u64
     let view = 0u64
-    errdefer destroy_image(device, GpuImage { image: image, memory: memory, view: view, allocated_bytes: 0 })
+    errdefer destroy_image(window.device, GpuImage { image: image, memory: memory, view: view, allocated_bytes: 0 })
     let req = arena.alloc_bytes(std.mem.size_of<BufferRequirements>(), std.mem.align_of<BufferRequirements>())
-    Buffer.requirements(device_proc(device, c"vkGetImageMemoryRequirements")?, device.handle, image, req)
+    Buffer.requirements(window.device.dispatch.get_image_memory_requirements, window.device.handle, image, req)
     let requirements = std.ffi.Ptr.from_raw<BufferRequirements>(req).read()
-    let memory_index = memory_type(mut arena, window.physical, properties, requirements.memory_types, 1)?
+    let memory_index = memory_type(window.device.memory, requirements.memory_types, 1)?
     let allocation = copy_to_arena(mut arena, MemoryAllocation {
         structure_type: 5, next: 0, size: requirements.size, memory_type: memory_index,
     })
-    memory = device_create(device, device_proc(device, c"vkAllocateMemory")?, allocation)?
-    check(Buffer.bind(device_proc(device, c"vkBindImageMemory")?, device.handle, image, memory, 0))?
+    memory = device_create(window.device, window.device.dispatch.allocate_memory, allocation)?
+    check(Buffer.bind(window.device.dispatch.bind_image_memory, window.device.handle, image, memory, 0))?
     let view_info = copy_to_arena(mut arena, ImageViewInfo {
         structure_type: 15, next: 0, flags: 0, image: image, view_type: 1, format: format,
         r: 0, g: 0, b: 0, a: 0, aspect: aspect, base_mip: 0, levels: 1, base_layer: 0, layers: 1,
     })
-    view = device_create(device, device_proc(device, c"vkCreateImageView")?, view_info)?
+    view = device_create(window.device, window.device.dispatch.create_image_view, view_info)?
     GpuImage { image: image, memory: memory, view: view, allocated_bytes: requirements.size }
 }
 
 priv fn fill_atlas_staging(device: Device, staging: BufferAllocation, pixels: [u8])
     needs { Vulkan, Buffer, std.Unsafe } fails { DrawError } {
-    let map = device_proc(device, c"vkMapMemory")?
-    let unmap = device_proc(device, c"vkUnmapMemory")?
+    let map = device.dispatch.map_memory
+    let unmap = device.dispatch.unmap_memory
     let mapped = 0u64
     check(Buffer.map(map, device.handle, staging.memory, 0, pixels.len(), 0, mut mapped))?
     defer Buffer.unmap(unmap, device.handle, staging.memory)
@@ -155,17 +152,16 @@ priv fn fill_atlas_staging(device: Device, staging: BufferAllocation, pixels: [u
 priv fn copy_atlas(mut arena: std.arena.SlabArena, window: WindowRenderer, buffer: u64, image: u64, width: u32, height: u32,
     readback: u64, sample: u64)
     needs { Vulkan, Draw, Image, std.Unsafe } fails { DrawError } {
-    let device = window.device
     let pool_info = copy_to_arena(mut arena, CommandPoolInfo {
         structure_type: 39, next: 0, flags: 0, family: window.family,
     })
-    let pool = device_create(device, device_proc(device, c"vkCreateCommandPool")?, pool_info)?
-    defer drop_device_object(device, c"vkDestroyCommandPool", pool)
+    let pool = device_create(window.device, window.device.dispatch.create_command_pool, pool_info)?
+    defer drop_device_object(window.device, window.device.dispatch.destroy_command_pool, pool)
     let allocate_info = copy_to_arena(mut arena, CommandAllocateInfo {
         structure_type: 40, next: 0, pool: pool, level: 0, count: 1,
     })
     let command = 0u64
-    check(Draw.allocate(device_proc(device, c"vkAllocateCommandBuffers")?, device.handle, allocate_info, mut command))?
+    check(Draw.allocate(window.device.dispatch.allocate_command_buffers, window.device.handle, allocate_info, mut command))?
     let begin = copy_to_arena(mut arena, CommandBeginInfo { structure_type: 42, next: 0, flags: 1, inheritance: 0 })
     let to_copy = copy_to_arena(mut arena, ImageBarrier {
         structure_type: 45, next: 0, source_access: 0, destination_access: 4096,
@@ -191,13 +187,13 @@ priv fn copy_atlas(mut arena: std.arena.SlabArena, window: WindowRenderer, buffe
         old_layout: 6, new_layout: 5, source_queue: std.u32.MAX, destination_queue: std.u32.MAX,
         image: image, aspect: 1, base_mip: 0, levels: 1, base_layer: 0, layers: 1,
     })
-    let barrier = device_proc(device, c"vkCmdPipelineBarrier")?
-    let copy_buffer = device_proc(device, c"vkCmdCopyBufferToImage")?
-    let copy_image = device_proc(device, c"vkCmdCopyImageToBuffer")?
-    let end = device_proc(device, c"vkEndCommandBuffer")?
-    let submit = device_proc(device, c"vkQueueSubmit")?
-    let idle = device_proc(device, c"vkQueueWaitIdle")?
-    check(Draw.begin(device_proc(device, c"vkBeginCommandBuffer")?, command, begin))?
+    let barrier = window.device.dispatch.cmd_pipeline_barrier
+    let copy_buffer = window.device.dispatch.cmd_copy_buffer_to_image
+    let copy_image = window.device.dispatch.cmd_copy_image_to_buffer
+    let end = window.device.dispatch.end_command_buffer
+    let submit = window.device.dispatch.queue_submit
+    let idle = window.device.dispatch.queue_wait_idle
+    check(Draw.begin(window.device.dispatch.begin_command_buffer, command, begin))?
     Image.barrier(barrier, command, 1, 4096, 0, 0, 0, 0, 0, 1, to_copy)
     Image.copy(copy_buffer, command, buffer, image, 7, 1, copy)
     Image.barrier(barrier, command, 4096, 4096, 0, 0, 0, 0, 0, 1, to_readback)
