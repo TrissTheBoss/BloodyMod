@@ -408,7 +408,8 @@ public final class BloodSurface implements GpuSurface {
             if (profile != null) {
                 long now = System.nanoTime();
                 readFrameProfile();
-                profile.record(status == SUCCESS, now, now - presentStart);
+                profile.record(status == SUCCESS, now, now - presentStart,
+                    terrain == null ? 0 : terrain.pendingSections());
             }
             if (status == RECONFIGURE) {
                 if (timingRevision != 0) {
