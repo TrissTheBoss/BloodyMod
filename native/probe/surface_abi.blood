@@ -283,6 +283,21 @@ pub struct TerrainLimits {
     pub above: u32
 }
 
+@export("bloodymod_terrain_section_generation")
+pub fn terrain_section_generation(token: u64, x: i32, y: i32, z: i32, mut generation: u64) -> i32 {
+    generation = 0
+    if x % 16 != 0 || y % 16 != 0 || z % 16 != 0 { return INVALID_SURFACE }
+    std.hot.try_with_box_mut<WindowRenderer, i32>(token) { window =>
+        for section in window.sections {
+            if section.origin.x == x && section.origin.y == y && section.origin.z == z {
+                generation = section.generation
+                break
+            }
+        }
+        0
+    } ?? INVALID_SURFACE
+}
+
 @export("bloodymod_terrain_limits")
 pub fn terrain_limits(token: u64, mut output: TerrainLimits) -> i32 {
     output = TerrainLimits { capacity: 0, radius: 0, below: 0, above: 0 }

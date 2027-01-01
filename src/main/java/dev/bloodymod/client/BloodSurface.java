@@ -50,6 +50,7 @@ public final class BloodSurface implements GpuSurface {
     private final MethodHandle clearTerrain;
     private final MethodHandle retainTerrain;
     private final MethodHandle terrainLimits;
+    private final MethodHandle sectionGeneration;
     private final MethodHandle terrainTiming;
     private final boolean detailedTerrainTiming;
     private final MethodHandle profileCall;
@@ -92,6 +93,9 @@ public final class BloodSurface implements GpuSurface {
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         terrainLimits = "1".equals(System.getenv("BLOODYMOD_TERRAIN")) ? bind(exports, "bloodymod_terrain_limits",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS)) : null;
+        sectionGeneration = "1".equals(System.getenv("BLOODYMOD_TEST_STREAMING")) ? bind(exports,
+            "bloodymod_terrain_section_generation",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS)) : null;
         detailedTerrainTiming = TerrainPassBenchmark.bloodEnabled() && exports.find("bloodymod_terrain_draw_sample").isPresent();
         terrainTiming = TerrainPassBenchmark.bloodEnabled() ? bind(exports,
             detailedTerrainTiming ? "bloodymod_terrain_draw_sample" : "bloodymod_terrain_workload",
@@ -271,6 +275,23 @@ public final class BloodSurface implements GpuSurface {
         } catch (Throwable failure) {
             throw new IllegalStateException("Blood could not retain terrain sections", failure);
         }
+    }
+
+    long terrainSectionGeneration(int x, int y, int z) {
+        try (var scratch = Arena.ofConfined()) {
+            var output = scratch.allocate(JAVA_LONG);
+            int status = checked((int) sectionGeneration.invokeExact(token, x, y, z, output), "terrain section generation");
+            if (status != SUCCESS) {
+                throw new IllegalStateException("Blood section generation returned " + status);
+            }
+            return output.get(JAVA_LONG, 0);
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Blood could not read terrain section generation", failure);
+        }
+    }
+
+    boolean isTerrainSectionPending(int x, int y, int z) {
+        return terrain != null && terrain.isSectionPending(x, y, z);
     }
 
     void clearTerrain() {

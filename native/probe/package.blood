@@ -11,6 +11,7 @@ Package {
             "bloodymod_terrain_timing", "bloodymod_terrain_timing_tagged", "bloodymod_terrain_workload",
             "bloodymod_terrain_draw_sample",
             "bloodymod_frame_profile", "bloodymod_frame_resources", "bloodymod_terrain_limits",
+            "bloodymod_terrain_section_generation",
         ]
         windows: Link { libs: ["kernel32"] }
     }

@@ -6,10 +6,14 @@ import java.util.Optional;
 import dev.bloodymod.client.mixin.MinecraftSurfaceAccess;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.FlatLevelSource;
 import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
@@ -136,6 +140,9 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
                     }
                     context.runOnClient(client -> terrainSurface(client).frameProfile().phase("unlabeled"));
                 }
+                if ("1".equals(System.getenv("BLOODYMOD_TEST_STREAMING"))) {
+                    verifyMissingHaloAcrossMove(context, world.getServer());
+                }
                 long beforeSwitch = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
                 world.getServer().runCommand("execute in minecraft:the_nether run tp @p 0 96 0");
                 context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.NETHER)
@@ -163,6 +170,69 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
 
     private static long terrainRevision(Minecraft client) {
         return terrainSurface(client).terrainReadyRevision();
+    }
+
+    private static void verifyMissingHaloAcrossMove(ClientGameTestContext context, TestServerContext server) {
+        var missing = new ChunkPos(-2, 0);
+        long beforeEdit = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
+        server.runCommand("setblock -8 84 8 minecraft:gold_block");
+        context.waitFor(client -> terrainRevision(client) > beforeEdit);
+        long ready = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
+        var generations = context.computeOnClient(client -> {
+            var surface = terrainSurface(client);
+            var entries = new long[] {
+                surface.terrainSectionGeneration(-16, 80, 0),
+                surface.terrainSectionGeneration(32, 80, 32),
+                surface.terrainSectionGeneration(48, 80, 0)
+            };
+            if (entries[0] == 0 || entries[1] == 0 || entries[2] == 0
+                || client.level.getChunk(missing.x(), missing.z(), ChunkStatus.FULL, false) == null) {
+                throw new IllegalStateException("Streaming fixture must start with all selected sections and their halo");
+            }
+            client.level.getChunkSource().drop(missing);
+            surface.markTerrainDirty(-1, 5, 0);
+            return entries;
+        });
+        context.waitTicks(4);
+        assertPendingGeometry(context, missing, generations);
+
+        server.runCommand("tp @p 0.5 87 0.5 45 45");
+        context.waitFor(client -> client.player != null && client.player.getX() == 0.5
+            && terrainSurface(client).terrainSectionGeneration(48, 80, 0) == 0);
+        context.waitTicks(4);
+        assertPendingGeometry(context, missing, generations);
+
+        server.runOnServer(minecraft -> {
+            var player = minecraft.getPlayerList().getPlayers().getFirst();
+            var level = player.level();
+            player.connection.send(new ClientboundLevelChunkWithLightPacket(
+                level.getChunk(missing.x(), missing.z()), level.getLightEngine(), null, null));
+        });
+        context.waitFor(client -> terrainRevision(client) > ready);
+        context.runOnClient(client -> {
+            var surface = terrainSurface(client);
+            long recovered = surface.terrainSectionGeneration(-16, 80, 0);
+            if (recovered == 0 || recovered == generations[0]
+                || surface.terrainSectionGeneration(32, 80, 32) != generations[1]
+                || surface.terrainSectionGeneration(-32, 80, 0) == 0) {
+                throw new IllegalStateException("Terrain did not recover the dirty section and preserve its clean neighbor");
+            }
+        });
+        LOGGER.info("Blood preserved resident geometry through a missing halo and recovered pending terrain after the move");
+    }
+
+    private static void assertPendingGeometry(ClientGameTestContext context, ChunkPos missing, long[] generations) {
+        context.runOnClient(client -> {
+            var surface = terrainSurface(client);
+            if (client.level.getChunk(missing.x(), missing.z(), ChunkStatus.FULL, false) != null
+                || terrainRevision(client) != 0
+                || !surface.isTerrainSectionPending(-1, 5, 0)
+                || surface.terrainSectionGeneration(-16, 80, 0) != generations[0]
+                || surface.terrainSectionGeneration(32, 80, 32) != generations[1]
+                || surface.terrainSectionGeneration(-32, 80, 0) != 0) {
+                throw new IllegalStateException("A missing halo changed resident geometry or allowed terrain readiness");
+            }
+        });
     }
 
     private static void exerciseWindow(ClientGameTestContext context) {

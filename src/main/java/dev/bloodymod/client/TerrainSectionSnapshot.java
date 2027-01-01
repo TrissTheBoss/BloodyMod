@@ -12,6 +12,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
@@ -32,7 +33,7 @@ final class TerrainSectionSnapshot {
         var level = client.level;
         for (int z = Math.floorDiv(sectionZ - 1, 16); z <= Math.floorDiv(sectionZ + 16, 16); z++) {
             for (int x = Math.floorDiv(sectionX - 1, 16); x <= Math.floorDiv(sectionX + 16, 16); x++) {
-                if (!level.hasChunk(x, z)) {
+                if (level.getChunk(x, z, ChunkStatus.FULL, false) == null) {
                     return -1;
                 }
             }

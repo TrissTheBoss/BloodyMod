@@ -48,6 +48,7 @@ priv struct WindowRenderer {
     priv terrain_indices: Option<BufferAllocation>
     priv terrain_batched: bool
     priv sections: Vec<ResidentSection>
+    priv terrain_generation: u64
     priv camera: Option<TerrainCamera>
     priv timestamp_bits: u32
     priv timestamp_period: f32
@@ -163,7 +164,7 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
         atlas: .None, atlas_binding: .None,
         terrain_vertex: terrain_vertex, terrain_fragment: terrain_fragment, terrain_layout: 0,
         terrain_pipeline: 0, terrain_indices: .None, terrain_batched: terrain_batched,
-        sections: [], camera: .None, timestamp_bits: timestamp_bits, timestamp_period: timestamp_period,
+        sections: [], terrain_generation: 0, camera: .None, timestamp_bits: timestamp_bits, timestamp_period: timestamp_period,
         timing_request: EMPTY_TERRAIN_TIMING, timing_result: TerrainDrawSample {}, profiling: false, profile: FrameProfile {},
         profile_retained: 0, profile_evicted: 0,
         targets: [], frames: [], frame_index: 0, submitted: 0, completed: 0, retired: [],

@@ -158,6 +158,10 @@ final class BloodTerrain implements AutoCloseable {
         return lastRetained;
     }
 
+    boolean isSectionPending(int x, int y, int z) {
+        return dirty.contains(new Section(x, y, z));
+    }
+
     private void enqueue(ClientLevel world, Section current, Section previous) {
         var sections = new ArrayList<Section>();
         for (int y = current.y - below; y <= current.y + above; y++) {

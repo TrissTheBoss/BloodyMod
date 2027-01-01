@@ -15,6 +15,7 @@ priv struct SectionOrigin {
 @derive(Copy)
 priv struct ResidentSection {
     priv origin: SectionOrigin
+    priv generation: u64
     priv opaque: Option<TerrainBuffer>
     priv cutout: Option<TerrainBuffer>
 }
@@ -113,7 +114,8 @@ priv fn store_section(mut arena: std.arena.SlabArena, mut window: WindowRenderer
     let cutout: Option<TerrainBuffer> = if mesh.cutout.is_empty() { .None } else {
         .Some(upload_terrain(mut arena, window.device, mesh.cutout, window.terrain_batched)?)
     }
-    let replacement = ResidentSection { origin: origin, opaque: opaque, cutout: cutout }
+    window.terrain_generation += 1
+    let replacement = ResidentSection { origin: origin, generation: window.terrain_generation, opaque: opaque, cutout: cutout }
     if existing == window.sections.len() {
         window.sections.push(move replacement)
     } else {

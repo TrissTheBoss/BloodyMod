@@ -101,6 +101,9 @@ int main(void) {
     limits.capacity = UINT32_MAX;
     check_surface(bloodymod_terrain_limits(0, &limits), 3);
     assert(limits.capacity == 0 && limits.radius == 0 && limits.below == 0 && limits.above == 0);
+    uint64_t generation = UINT64_MAX;
+    check_surface(bloodymod_terrain_section_generation(0, 0, 0, 0, &generation), 3);
+    assert(generation == 0);
     vulkan_probe_FrameProfile profile = {0};
     profile.slot_wait_ns = UINT64_MAX;
     check_surface(bloodymod_frame_profile(0, &profile), 3);
