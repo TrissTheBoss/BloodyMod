@@ -12,6 +12,8 @@ Set `BLOODYMOD_FRAME_PROFILE` to an absolute path for a new CSV. Set the normal 
 
 The CSV includes present-to-present intervals, snapshot capture and section-call times, rebuild count, native mesh and upload time, image acquisition, frame setup, command recording, queue submit, queue-wide idle waits, presentation and frame-slot reclaim. A section-call duration includes native meshing and upload. Frame-slot reclaim includes the fence wait, query read and retired buffer cleanup. The intervals include Minecraft's off-screen host rendering. Native timings are CPU durations around calls, and the separate terrain GPU benchmark still measures draw execution.
 
+The `pending_sections` column records the size of the host's dirty set after terrain processing for each sampled present. It includes previously queued sections waiting for a rebuild budget or an available chunk halo. The rebuild count measures work completed during the frame.
+
 `bloodymod_frame_profile` uses the render-thread surface token and writes to an exclusive 8-byte-aligned, 72-byte output record of nine unsigned nanosecond fields. Call it once to arm counters, then after each present to read and reset them. Check the Blood trap status immediately. Status 0 indicates success and 3 indicates an invalid token. The generated header defines the layout.
 
 ### Diagnostic capture
@@ -192,3 +194,20 @@ The RX 6800 XT capture ran each direct indexed variant once with validation disa
 Both moving captures retained 3,100 section entries and evicted 775. The original rebuilt 802 sections and the updated version rebuilt 786. The updated path eliminated per-present arena creation and release. Median native present time was lower in this capture, while overall frame times showed no clear improvement.
 
 Direct and batched client lifecycle runs passed with Khronos Vulkan synchronization validation. Each exercised four resize, minimize and restore cycles, missing-halo recovery while moving, resource reload, dimension switching, world reopen and teardown. The locked Blood native tests, check, lint with advisory findings and builds passed on Blood 0.0.26 (`2be6ca2d`, store vintage `33f2e756`). The Win64 ABI smoke check and standalone indexed Vulkan probe also passed.
+
+## Milestone exit verification
+
+The final Windows x64 lifecycle runs used `gradlew.bat build runClientGameTest --offline --no-daemon` with Khronos synchronization validation. Both draw modes passed four resize, minimize and restore cycles, resource reload, a block edit, dimension switching, missing-halo recovery across a section boundary and two world exits that released all section geometry. The missing-halo test checked that the clean overlap kept its generation and that the dirty overlap kept its resident mesh until the missing chunk returned.
+
+Across 532 stationary and moving samples, `idle_ns` stayed at zero. Each mode retained 700 section entries and evicted 175 across seven crossings, or 100 retained out of 125 per crossing. Pending sections peaked at 3 stationary and 28 moving with direct draws, and 5 stationary and 30 moving with batched draws. Background section updates still occur with a fixed camera. Command pools, fences and semaphores are reused each frame. Query pools and indirect buffers are created on first use in each applicable slot.
+
+The final `native/build.ps1` run used Blood 0.0.26 (`2be6ca2d`, store vintage `33f2e756`) and the installed `std-store-0.0.26-99ce75448415` sysroot. All seven native tests, checks, lint with advisory findings and builds passed. The Win64 ABI smoke and Khronos Vulkan header layout checks passed.
+
+The exit benchmark repeated the guarded `gradlew.bat runTerrainPassBenchmark --offline --no-daemon` fixture on the RX 6800 XT at 1280 × 720, with validation disabled. Each renderer issued 24 logical draws covering 85,596 indices and 28,532 triangles in every trial. Blood used 24 direct Vulkan draw calls. Vanilla submitted two calls containing the 24 draws. A matched whole-frame comparison remains pending while Blood presents only opaque and cutout terrain and Minecraft continues rendering off-screen in Blood mode.
+
+| Renderer | Samples per trial | Median range (ms) | p95 range (ms) | p99 range (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Blood direct | 2,475 | 0.08696–0.08704 | 0.08892–0.08896 | 0.08960–0.09016 |
+| Vanilla | 36,320–36,979 | 0.09508–0.09700 | 0.13708–0.14128 | 0.16628–0.17780 |
+
+Blood's median GPU terrain pass was about 9% lower in this run. Earlier captures of the same fixture showed different median ranges, so report this result with the fixture and run conditions.

@@ -2,7 +2,7 @@
 
 BloodyMod is a planned client-side Fabric mod for Minecraft Java Edition 26.4. Its goal is to replace the client renderer with a renderer implemented in Blood, from scene preparation through GPU submission and presentation. Java supplies the Fabric entrypoint, Minecraft state access, and the native call boundary.
 
-Milestone 2 verified opt-in Blood rendering for opaque and cutout terrain on Windows x64 and measured comparable terrain passes against vanilla. The next milestone, 2A, measures frame costs, retains overlapping terrain sections as the camera moves, and introduces reusable Vulkan resources with two frames in flight.
+Milestone 2 verified opt-in Blood rendering for opaque and cutout terrain on Windows x64 and measured comparable terrain passes against vanilla. Milestone 2A verified incremental section streaming and reusable Vulkan resources with two frames in flight. Milestone 2B will address snapshot capture, meshing, uploads and geometry memory as terrain coverage grows.
 
 - [Implementation plan](docs/PLAN.md)
 - [Milestone 0 verification and renderer hooks](docs/MILESTONE-0.md)

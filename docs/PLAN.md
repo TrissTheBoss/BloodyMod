@@ -2,11 +2,11 @@
 
 Target Minecraft Java Edition **26.4** on Fabric. Start with **Windows x64 and Vulkan 1.2**, since Windows is the development host and Vulkan is the game's default backend. Mojang also supports OpenGL fallback. Track platform and backend coverage separately from feature parity. Fabric's published starting versions are Loom 1.19, Gradle 9.8.0 and Loader 0.20.1. Verify and pin exact artifact versions during the first milestone. [Mojang 26.4 release notes](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-4) · [Fabric 26.4 guidance](https://www.fabricmc.net/2026/12/08/264.html)
 
-The first reproducible vanilla-versus-Blood benchmark is complete. The current goal is to establish the cost of the full terrain pipeline, including frame setup, streaming, synchronization and presentation. Keep the existing GPU terrain-pass fixture for comparable measurements. Compare whole-frame performance once both paths do equivalent work.
+The first reproducible vanilla-versus-Blood benchmark and the Blood terrain pipeline measurements are complete. The current goal is to scale terrain coverage by bounding snapshot capture, meshing, uploads and resident memory. Keep the existing GPU terrain-pass fixture for comparable measurements. Compare whole-frame performance once both paths do equivalent work.
 
 After each milestone passes its exit gate, commit the verification record, integrate the milestone branch into `main`, and push `main` to GitHub before starting the next milestone.
 
-Milestones 0–2 are complete. The [milestone 2 record](MILESTONE-2.md) establishes the terrain-pass baseline. The outside audit of revision `1d250875` was a static review. Its workload estimates guide prioritization, and the next milestones will measure the actual costs. Complete 2A and 2B before expanding visible pass coverage.
+Milestones 0 through 2A are complete. The [milestone 2 record](MILESTONE-2.md) establishes the terrain-pass baseline. The [milestone 2A record](MILESTONE-2A.md) measures frame and streaming costs alongside the estimates from the outside static audit of revision `1d250875`. Complete 2B before expanding visible pass coverage.
 
 | Milestone | Work and exit gate |
 | --- | --- |
