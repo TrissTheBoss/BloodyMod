@@ -403,11 +403,12 @@ public final class BloodSurface implements GpuSurface {
                     throw new IllegalStateException("Blood GPU timing returned " + gpuStatus);
                 }
             }
+            long presentStart = profile == null ? 0 : System.nanoTime();
             int status = checked((int) present.invokeExact(token), "present");
             if (profile != null) {
                 long now = System.nanoTime();
                 readFrameProfile();
-                profile.record(status == SUCCESS, now);
+                profile.record(status == SUCCESS, now, now - presentStart);
             }
             if (status == RECONFIGURE) {
                 if (timingRevision != 0) {

@@ -34,7 +34,7 @@ final class BloodFrameProfile implements AutoCloseable {
                     + "acquire_ns,setup_ns,record_ns,submit_ns,idle_ns,present_ns,slot_wait_ns,"
                     + "resident_sections,retired_sections,resident_geometry_bytes,retired_geometry_bytes,"
                     + "memory_allocations,memory_bytes,retained_sections,evicted_sections,"
-                    + "terrain_gpu_ns,gpu_draw_calls,gpu_draw_entries,gpu_indices\n");
+                    + "terrain_gpu_ns,gpu_draw_calls,gpu_draw_entries,gpu_indices,native_present_ns\n");
             } catch (IOException failure) {
                 writer.close();
                 throw failure;
@@ -60,7 +60,7 @@ final class BloodFrameProfile implements AutoCloseable {
         return resources.getAtIndex(JAVA_LONG, 0) == 0 && resources.getAtIndex(JAVA_LONG, 1) == 0;
     }
 
-    void record(boolean presented, long now) throws IOException {
+    void record(boolean presented, long now, long nativePresentNs) throws IOException {
         if (presented && previous != 0) {
             var line = new StringBuilder(160).append(phase).append(',').append(now - previous)
                 .append(',').append(extractNs).append(',').append(sectionCallNs).append(',').append(rebuilt);
@@ -79,7 +79,7 @@ final class BloodFrameProfile implements AutoCloseable {
             } else {
                 line.append(",,,,");
             }
-            writer.write(line.append('\n').toString());
+            writer.write(line.append(',').append(nativePresentNs).append('\n').toString());
             frames++;
         }
         previous = presented ? now : 0;

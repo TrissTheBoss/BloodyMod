@@ -5,6 +5,7 @@ priv const SUBOPTIMAL: i32 = 1000001003
 priv const RETRY_SURFACE: i32 = 1
 priv const SURFACE_FAILURE: i32 = 2
 priv const INVALID_SURFACE: i32 = 3
+priv const FRAME_SLOT_COUNT: u64 = 2
 
 priv extern service Wsi {
     @indirect fn surface_support(address: u64, physical: u64, family: u32, surface: u64, mut supported: u32) -> i32
@@ -12,8 +13,8 @@ priv extern service Wsi {
     @indirect fn formats(address: u64, physical: u64, surface: u64, mut count: u32, output: u64) -> i32
     @indirect fn images(address: u64, device: u64, swapchain: u64, mut count: u32, output: u64) -> i32
     @indirect fn acquire(address: u64, device: u64, swapchain: u64, timeout: u64, semaphore: u64, fence: u64, mut index: u32) -> i32
-    @indirect fn fence_wait(address: u64, device: u64, count: u32, fences: u64, all: u32, timeout: u64) -> i32
-    @indirect fn fence_reset(address: u64, device: u64, count: u32, fences: u64) -> i32
+    @indirect fn fence_wait(address: u64, device: u64, count: u32, @ptr fences: [u64], all: u32, timeout: u64) -> i32
+    @indirect fn fence_reset(address: u64, device: u64, count: u32, @ptr fences: [u64]) -> i32
     @indirect fn present(address: u64, queue: u64, info: u64) -> i32
 }
 
@@ -60,6 +61,8 @@ priv struct WindowRenderer {
     priv profile_evicted: u64
     priv targets: Vec<FrameTarget>
     priv frames: Vec<FrameSlot>
+    priv first_frame_scratch: Option<std.arena.SlabArena>
+    priv second_frame_scratch: Option<std.arena.SlabArena>
     priv frame_index: u64
     priv submitted: u64
     priv completed: u64
@@ -167,7 +170,9 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
         sections: [], terrain_generation: 0, camera: .None, timestamp_bits: timestamp_bits, timestamp_period: timestamp_period,
         timing_request: EMPTY_TERRAIN_TIMING, timing_result: TerrainDrawSample {}, profiling: false, profile: FrameProfile {},
         profile_retained: 0, profile_evicted: 0,
-        targets: [], frames: [], frame_index: 0, submitted: 0, completed: 0, retired: [],
+        targets: [], frames: [],
+        first_frame_scratch: .Some(std.arena.SlabArena.new()), second_frame_scratch: .Some(std.arena.SlabArena.new()),
+        frame_index: 0, submitted: 0, completed: 0, retired: [],
     }
 }
 
@@ -224,6 +229,9 @@ priv fn close_window_renderer(move window: WindowRenderer) needs { Vulkan, Draw,
     Draw.destroy(window.destroy_surface, window.instance, window.surface, 0)
     Vulkan.destroy(window.destroy_instance, window.instance, 0)
     let _ = Loader.close(window.library)
+    let WindowRenderer { first_frame_scratch, second_frame_scratch, .. } = move window
+    free_frame_scratch(move first_frame_scratch)
+    free_frame_scratch(move second_frame_scratch)
 }
 
 priv fn surface_format(mut arena: std.arena.SlabArena, window: WindowRenderer) -> SurfaceFormat
@@ -291,7 +299,7 @@ priv fn configure_window(mut arena: std.arena.SlabArena, mut window: WindowRende
     build_color_pipeline(mut arena, mut window)?
     build_terrain_pipeline(mut arena, mut window)?
     build_frame_targets(mut arena, mut window)?
-    while window.frames.len() < 2 {
+    while window.frames.len() < FRAME_SLOT_COUNT {
         let frame = build_frame_command(mut arena, window)?
         window.frames.push(move frame)
     }

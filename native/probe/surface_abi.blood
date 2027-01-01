@@ -51,10 +51,8 @@ pub fn surface_present(token: u64) -> i32 {
     provide { std.Unsafe } {
         provide { Loader, Vulkan, Wsi, Draw, Buffer, Batch, Descriptor, Timestamp } {
             let .Some(window) = std.hot.try_box_take<WindowRenderer>(token) else { return INVALID_SURFACE }
-            let arena = std.arena.SlabArena.new()
-            defer std.arena.SlabArena.free(move arena)
             let status = if window.swapchain == 0 { RETRY_SURFACE } else {
-                match try render_present(mut arena, mut window) {
+                match try render_present(mut window) {
                     .Ok(code) => code,
                     .Err(_) => SURFACE_FAILURE,
                 }

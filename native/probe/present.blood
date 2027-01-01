@@ -3,32 +3,55 @@ namespace vulkan_probe
 priv const VK_TIMEOUT: i32 = 2
 priv const VK_PIPELINE_STAGE_ALL_COMMANDS_BIT: u32 = 0x10000
 
-priv fn render_present(mut arena: std.arena.SlabArena, mut window: WindowRenderer) -> i32
+priv fn render_present(mut window: WindowRenderer) -> i32
+    needs { Vulkan, Wsi, Draw, Buffer, Batch, Descriptor, Timestamp, std.Unsafe } fails { DrawError } {
+    let slot = window.frame_index
+    let scratch = if slot == 0 { std.mem.replace(mut window.first_frame_scratch, .None) }
+        else { std.mem.replace(mut window.second_frame_scratch, .None) }
+    let .Some(arena) = move scratch else { fail .FailedCall }
+    let status = try render_frame(mut arena, mut window, slot)
+    let replaced = if slot == 0 { std.mem.replace(mut window.first_frame_scratch, .Some(move arena)) }
+        else { std.mem.replace(mut window.second_frame_scratch, .Some(move arena)) }
+    free_frame_scratch(move replaced)
+    status?
+}
+
+priv fn free_frame_scratch(move scratch: Option<std.arena.SlabArena>) {
+    match move scratch {
+        .Some(arena) => std.arena.SlabArena.free(move arena),
+        .None => (),
+    }
+}
+
+priv fn render_frame(mut arena: std.arena.SlabArena, mut window: WindowRenderer, slot: u64) -> i32
     needs { Vulkan, Wsi, Draw, Buffer, Batch, Descriptor, Timestamp, std.Unsafe } fails { DrawError } {
     window.timing_result = TerrainDrawSample {}
     let request = window.timing_request
     window.timing_request = EMPTY_TERRAIN_TIMING
-    let slot = window.frame_index
-    if request.revision != 0 && window.frames[slot].query == 0 {
-        window.frames[slot].query = timestamp_pool(mut arena, window)?
-    }
-    if window.terrain_batched && window.terrain_pipeline != 0 && window.frames[slot].batch.is_none() {
-        window.frames[slot].batch = .Some(create_terrain_batch(mut arena, window)?)
-    }
-    let frame = window.frames[slot]
+    let previous = window.frames[slot]
     let start = if window.profiling { std.perf.now_ns() } else { 0 }
-    let fences = copy_to_arena(mut arena, frame.fence)
-    if frame.serial != 0 {
+    let fences: [u64; 1] = [previous.fence]
+    if previous.serial != 0 {
         let wait = window.device.dispatch.wait_for_fences
         check(Wsi.fence_wait(wait, window.device.handle, 1, fences, 1, std.u64.MAX))?
-        window.completed = std.num.max(window.completed, frame.serial)
+        window.completed = std.num.max(window.completed, previous.serial)
         window.frames[slot].serial = 0
-        if frame.workload.revision != 0 {
-            window.timing_result = frame.workload
-            window.timing_result.elapsed_ns = elapsed_terrain(mut arena, window, frame.query)?
+    }
+    arena.reset()
+    if previous.serial != 0 {
+        if previous.workload.revision != 0 {
+            window.timing_result = previous.workload
+            window.timing_result.elapsed_ns = elapsed_terrain(mut arena, window, previous.query)?
         }
         collect_retired(mut window)
     }
+    if request.revision != 0 && previous.query == 0 {
+        window.frames[slot].query = timestamp_pool(mut arena, window)?
+    }
+    if window.terrain_batched && window.terrain_pipeline != 0 && previous.batch.is_none() {
+        window.frames[slot].batch = .Some(create_terrain_batch(mut arena, window)?)
+    }
+    let frame = window.frames[slot]
     let acquire_start = if window.profiling { std.perf.now_ns() } else { 0 }
     if window.profiling { window.profile.slot_wait_ns = acquire_start - start }
     let acquire = window.device.dispatch.acquire_next_image_khr

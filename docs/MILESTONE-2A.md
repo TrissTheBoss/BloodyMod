@@ -173,3 +173,22 @@ The snapshot preflight checks the actual full-chunk entries in the Minecraft cli
 Set `BLOODYMOD_TEST_STREAMING=1` for the Fabric lifecycle game test. It removes a real chunk from the client cache, marks an overlapping section dirty and moves one section across the region boundary. It checks that the dirty overlapped section stays pending with its old generation, a clean overlap keeps its generation, and the incoming section remains absent. It then resends the chunk from the integrated server and checks that the new section uploads, the dirty generation changes, and terrain becomes ready again.
 
 The test passed with both direct and batched terrain under Vulkan synchronization validation. Both runs also passed four resize, minimize and restore cycles, resource reload, block edits, dimension switches and two world exits that released all section geometry. The locked native tests, check, lint with advisory findings, builds and Win64 ABI smoke test passed with Blood 0.0.26 (`2be6ca2d`, store vintage `33f2e756`).
+
+## Reusable frame scratch
+
+The window owns one Blood slab arena for each of its two frame slots. A present borrows its slot's arena, waits for the slot fence when a submission is pending, then resets the arena before reusing its storage. The fence calls borrow a single stack handle. The arena holds temporary Vulkan call records and timestamp results. It stays with the same slot on presentation retries and is freed during surface teardown. Swapchain rebuilds preserve both arenas. Atlas, terrain upload and other calls outside presentation use their own scratch lifetimes.
+
+The frame CSV now includes `native_present_ns`, the CPU time spent inside the native present call and its immediate trap check. This includes fence waits, acquire, command recording and Vulkan presentation. The before/after control uses the same Java build and dense woodland route with the original and updated DLLs.
+
+The RX 6800 XT capture ran each direct indexed variant once with validation disabled. Values are in milliseconds.
+
+| Phase | Scratch | Frames | Frame median | Frame p95 | Native present median | Native present p95 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Stationary | Per present | 601 | 8.24 | 11.33 | 0.331 | 1.48 |
+| Stationary | Per frame slot | 600 | 8.34 | 11.27 | 0.326 | 1.67 |
+| Moving | Per present | 526 | 8.46 | 20.32 | 0.326 | 12.69 |
+| Moving | Per frame slot | 518 | 8.50 | 19.84 | 0.300 | 12.46 |
+
+Both moving captures retained 3,100 section entries and evicted 775. The original rebuilt 802 sections and the updated version rebuilt 786. The updated path eliminated per-present arena creation and release. Median native present time was lower in this capture, while overall frame times showed no clear improvement.
+
+Direct and batched client lifecycle runs passed with Khronos Vulkan synchronization validation. Each exercised four resize, minimize and restore cycles, missing-halo recovery while moving, resource reload, dimension switching, world reopen and teardown. The locked Blood native tests, check, lint with advisory findings and builds passed on Blood 0.0.26 (`2be6ca2d`, store vintage `33f2e756`). The Win64 ABI smoke check and standalone indexed Vulkan probe also passed.
