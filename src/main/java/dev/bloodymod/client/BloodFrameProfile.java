@@ -25,6 +25,7 @@ final class BloodFrameProfile implements AutoCloseable {
     long extractNs;
     long sectionCallNs;
     int rebuilt;
+    boolean rebuildBudgetDeferred;
 
     BloodFrameProfile(Path output) throws IOException {
         try {
@@ -34,7 +35,8 @@ final class BloodFrameProfile implements AutoCloseable {
                     + "acquire_ns,setup_ns,record_ns,submit_ns,idle_ns,present_ns,slot_wait_ns,"
                     + "resident_sections,retired_sections,resident_geometry_bytes,retired_geometry_bytes,"
                     + "memory_allocations,memory_bytes,retained_sections,evicted_sections,"
-                    + "terrain_gpu_ns,gpu_draw_calls,gpu_draw_entries,gpu_indices,native_present_ns,pending_sections\n");
+                    + "terrain_gpu_ns,gpu_draw_calls,gpu_draw_entries,gpu_indices,native_present_ns,"
+                    + "pending_sections,rebuild_budget_deferred\n");
             } catch (IOException failure) {
                 writer.close();
                 throw failure;
@@ -79,13 +81,15 @@ final class BloodFrameProfile implements AutoCloseable {
             } else {
                 line.append(",,,,");
             }
-            writer.write(line.append(',').append(nativePresentNs).append(',').append(pendingSections).append('\n').toString());
+            writer.write(line.append(',').append(nativePresentNs).append(',').append(pendingSections)
+                .append(',').append(rebuildBudgetDeferred ? 1 : 0).append('\n').toString());
             frames++;
         }
         previous = presented ? now : 0;
         extractNs = 0;
         sectionCallNs = 0;
         rebuilt = 0;
+        rebuildBudgetDeferred = false;
     }
 
     @Override

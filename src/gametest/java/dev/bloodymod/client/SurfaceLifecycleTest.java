@@ -145,13 +145,14 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
                 }
                 long beforeSwitch = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
                 world.getServer().runCommand("execute in minecraft:the_nether run tp @p 0 96 0");
+                // First visits can keep dirtying sections while the destination is generated and lit.
                 context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.NETHER)
-                    && terrainRevision(client) > beforeSwitch);
+                    && terrainRevision(client) > beforeSwitch, 600);
                 LOGGER.info("Blood uploaded terrain after a dimension switch");
                 long nether = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
                 world.getServer().runCommand("execute in minecraft:overworld run tp @p 0.5 87 0.5 45 45");
                 context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.OVERWORLD)
-                    && terrainRevision(client) > nether);
+                    && terrainRevision(client) > nether, 600);
             }
         }
         context.waitFor(client -> client.level == null);

@@ -17,6 +17,7 @@ import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 final class BloodTerrain implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger("BloodyMod");
     private static final int SECTIONS_PER_FRAME = 2;
+    private static final long REBUILD_BUDGET_NS = 3_000_000;
 
     private record Section(int x, int y, int z) {
         int distance(Section center) {
@@ -100,16 +101,24 @@ final class BloodTerrain implements AutoCloseable {
         if (ready && dirty.isEmpty()) {
             return;
         }
+        var profile = surface.frameProfile();
+        long rebuildStart = System.nanoTime();
         int attempted = 0;
         var pending = dirty.iterator();
         while (pending.hasNext() && attempted < SECTIONS_PER_FRAME) {
+            // Always try one section. Capture and native mesh upload run to completion together.
+            if (attempted > 0 && System.nanoTime() - rebuildStart >= REBUILD_BUDGET_NS) {
+                if (profile != null) {
+                    profile.rebuildBudgetDeferred = true;
+                }
+                break;
+            }
             Section section = pending.next();
             pending.remove();
             attempted++;
             int x = section.x * 16;
             int y = section.y * 16;
             int z = section.z * 16;
-            var profile = surface.frameProfile();
             long start = profile == null ? 0 : System.nanoTime();
             long count = snapshot.extract(client, x, y, z, cells, quads);
             if (profile != null) {

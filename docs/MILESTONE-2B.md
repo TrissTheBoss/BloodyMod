@@ -29,3 +29,19 @@ The direct-draw control and updated build ran the same dense woodland route on t
 Median extraction fell by about 14% in this pair. Median end-to-end frame interval fell by 0.08 ms. Both runs retained 3,100 entries and evicted 775, and peak moving draw indices differed by less than 1%. The probe produced 26,064 opaque and 5,568 cutout vertices in each run.
 
 A separate batched-draw run passed Vulkan synchronization validation, including four resize, minimize and restore cycles, missing-halo recovery while moving, resource reload, dimension switching, and two world exits that released all section geometry.
+
+## Render-thread rebuild budget
+
+The host always attempts one pending section and checks elapsed wall time before starting a second. Each attempt includes snapshot capture, native meshing and upload. An individual attempt runs to completion. The `rebuild_budget_deferred` CSV field is 1 when the elapsed-time check leaves another section queued for a later frame.
+
+The RX 6800 XT comparison used direct draws, the same native libraries, the dense woodland route and validation disabled. Each moving phase finished 31 crossings and retained 3,100 entries while evicting 775. The 2 ms experiment finished the measured route and recovered the missing halo, then hit the original lifecycle timeout while the Nether still had pending section updates. The dimension test now allows up to 600 ticks and requires the destination world and a newer ready terrain revision before passing.
+
+| Scheduling | Sections rebuilt | Deferrals | Rebuild CPU p95 (ms) | Frame median / p95 / p99 (ms) | Moving capture (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Two attempts per frame | 782 | 0 | 7.45 | 8.48 / 18.37 / 23.40 | 4.74 |
+| 2 ms budget | 787 | 302 | 4.98 | 8.59 / 16.26 / 20.64 | 5.99 |
+| 3 ms budget | 805 | 91 | 5.82 | 8.56 / 15.96 / 23.40 | 5.04 |
+
+Rebuild CPU time sums snapshot extraction and the native section call. The moving capture sums present intervals across the route, including the test's wait for each region to become ready. Peak drawn indices differed by less than 1% across the three runs. The 3 ms default reduced moving-frame p95 by about 13% and lengthened the route by about 6% in this capture. Moving-frame p99 was about 23.4 ms in both the control and the 3 ms run.
+
+`gradlew.bat build runClientGameTest --offline --no-daemon` passed on the 3 ms build in direct mode and in a separate batched run with Vulkan synchronization validation. The batched run passed four resize, minimize and restore cycles, missing-halo recovery, a dimension switch and two world exits that released all section geometry.
