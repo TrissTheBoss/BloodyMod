@@ -143,6 +143,9 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
                 if ("1".equals(System.getenv("BLOODYMOD_TEST_MEMORY_PRESSURE"))) {
                     verifyUploadRecovery(context, world.getServer());
                 }
+                if ("1".equals(System.getenv("BLOODYMOD_TEST_ASYNC_MESHING"))) {
+                    verifyStaleMeshDiscard(context, world.getServer());
+                }
                 if ("1".equals(System.getenv("BLOODYMOD_TEST_STREAMING"))) {
                     verifyMissingHaloAcrossMove(context, world.getServer());
                 }
@@ -174,6 +177,34 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
 
     private static long terrainRevision(Minecraft client) {
         return terrainSurface(client).terrainReadyRevision();
+    }
+
+    private static void verifyStaleMeshDiscard(ClientGameTestContext context, TestServerContext server) {
+        int x = TerrainUploadFault.X;
+        int y = TerrainUploadFault.Y;
+        int z = TerrainUploadFault.Z;
+        long old = context.computeOnClient(client -> terrainSurface(client).terrainSectionGeneration(x, y, z));
+        if (old == 0) {
+            throw new IllegalStateException("Stale mesh fixture requires a resident section");
+        }
+        try (var gate = new TerrainMeshGate()) {
+            server.runCommand("setblock -8 84 8 minecraft:redstone_block");
+            context.waitFor(client -> gate.arrived >= 1);
+            server.runCommand("setblock -8 84 8 minecraft:lapis_block");
+            context.waitFor(client -> client.level.getBlockState(new net.minecraft.core.BlockPos(-8, 84, 8))
+                .is(net.minecraft.world.level.block.Blocks.LAPIS_BLOCK));
+            context.runOnClient(client -> terrainSurface(client).markTerrainDirty(x / 16, y / 16, z / 16));
+            gate.releaseFirst();
+            context.waitFor(client -> gate.arrived >= 2);
+            context.runOnClient(client -> {
+                if (terrainSurface(client).terrainSectionGeneration(x, y, z) != old) {
+                    throw new IllegalStateException("Blood published a stale mesh after a block edit");
+                }
+            });
+        }
+        context.waitFor(client -> terrainRevision(client) > 0
+            && terrainSurface(client).terrainSectionGeneration(x, y, z) > old);
+        LOGGER.info("Blood discarded a stale worker mesh and published the newer section");
     }
 
     private static void verifyUploadRecovery(ClientGameTestContext context, TestServerContext server) {

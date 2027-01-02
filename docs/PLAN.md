@@ -2,11 +2,11 @@
 
 Target Minecraft Java Edition **26.4** on Fabric. Start with **Windows x64 and Vulkan 1.2**, since Windows is the development host and Vulkan is the game's default backend. Mojang also supports OpenGL fallback. Track platform and backend coverage separately from feature parity. Fabric's published starting versions are Loom 1.19, Gradle 9.8.0 and Loader 0.20.1. Verify and pin exact artifact versions during the first milestone. [Mojang 26.4 release notes](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-4) · [Fabric 26.4 guidance](https://www.fabricmc.net/2026/12/08/264.html)
 
-The first reproducible vanilla-versus-Blood benchmark and the Blood terrain pipeline measurements are complete. The current goal is to scale terrain coverage by bounding snapshot capture, meshing, uploads and resident memory. Keep the existing GPU terrain-pass fixture for comparable measurements. Compare whole-frame performance once both paths do equivalent work.
+The first reproducible vanilla-versus-Blood benchmark and the terrain coverage sweep are complete. The current goal is to expand visible world-pass coverage, beginning with translucent blocks and fluids. Keep the existing GPU terrain-pass fixture for comparable measurements. Compare whole-frame performance once both paths do equivalent work.
 
 After each milestone passes its exit gate, commit the verification record, integrate the milestone branch into `main`, and push `main` to GitHub before starting the next milestone.
 
-Milestones 0 through 2A are complete. The [milestone 2 record](MILESTONE-2.md) establishes the terrain-pass baseline. The [milestone 2A record](MILESTONE-2A.md) measures frame and streaming costs alongside the estimates from the outside static audit of revision `1d250875`. Complete 2B before expanding visible pass coverage.
+Milestones 0 through 2B are complete. The [milestone 2 record](MILESTONE-2.md) establishes the terrain-pass baseline. The [milestone 2A record](MILESTONE-2A.md) measures frame and streaming costs alongside the estimates from the outside static audit of revision `1d250875`. The [milestone 2B record](MILESTONE-2B.md) verifies the bounded pipeline and measures terrain coverage at three Blood radii.
 
 | Milestone | Work and exit gate |
 | --- | --- |
@@ -34,11 +34,11 @@ The follow-up adds the frame profile, reusable Vulkan resources, two frame slots
 
 ## 2B. Scalable terrain pipeline
 
-The first [2B checkpoint](MILESTONE-2B.md) reuses the snapshot halo lookups and capture scratch and measures the change against the dense woodland baseline.
+The [2B verification record](MILESTONE-2B.md) covers snapshot reuse, retryable memory exhaustion, whole-buffer reuse, off-thread meshing and the 125-, 245- and 405-section coverage sweep. Worker meshing and the wider regions remain opt-in. The following items capture the pipeline design and the optimization work to revisit as workload measurements warrant it.
 
 - Keep Minecraft-dependent capture on permitted host threads. Transfer immutable snapshots into owned native or explicitly shared storage. Bound the work and completion queues, use world, resource and section generations, and cancel or discard superseded work. Budget capture and GPU upload separately by measured time and bytes. Publish completed meshes only when their generations still match.
 - Cache reusable baked-model geometry by resource generation. Supply compact model and variant references alongside dynamic light, tint, occlusion and offsets. Keep bounded explicit geometry for dynamic or unsupported models. Reuse per-block tint computations by state and tint index while preserving position-dependent colors. Skip idle scheduling allocations where profiling shows a benefit.
-- Suballocate resident geometry from reusable GPU buffers. Track range offset, length, capacity and last-use submission, and recycle ranges only after GPU completion. Keep mapped device-local memory as the preferred path. Try compatible host-visible memory for recoverable exhaustion as well as unavailable preferred types, and measure staged device-local uploads when appropriate.
+- Reuse mapped terrain buffers after GPU completion and retry compatible host-visible memory after device-local exhaustion. Revisit shared-buffer suballocation and staged device-local uploads when allocation count, fragmentation or upload cost warrants the additional work.
 - Classify transient missing chunks, over-limit sections, invalid models and recoverable allocation exhaustion separately. Preserve prior valid geometry or use a bounded per-section fallback where possible. Reconfigure outdated swapchains and retain controlled shutdown for device loss or ABI traps. Keep existing input bounds and test fallback behavior with allocation failures.
 - Measure indexed quads with a reusable index buffer and explicit index-width or split limits. Keep dense render iteration and add a coordinate lookup or grid if replacement costs justify it at higher distances. Defer indirect draws, GPU visibility and depth occlusion, vertex compression, batching and GPU material tables until profiling identifies a bottleneck they address.
 

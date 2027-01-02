@@ -26,6 +26,8 @@ final class BloodFrameProfile implements AutoCloseable {
     long frames;
     long extractNs;
     long sectionCallNs;
+    long workerMeshNs;
+    int staleMeshes;
     int rebuilt;
     boolean rebuildBudgetDeferred;
 
@@ -39,7 +41,7 @@ final class BloodFrameProfile implements AutoCloseable {
                     + "memory_allocations,memory_bytes,retained_sections,evicted_sections,"
                     + "terrain_gpu_ns,gpu_draw_calls,gpu_draw_entries,gpu_indices,native_present_ns,"
                     + "pending_sections,rebuild_budget_deferred,cached_buffers,cached_buffer_bytes,"
-                    + "created_buffers,reused_buffers\n");
+                    + "created_buffers,reused_buffers,worker_mesh_ns,stale_meshes\n");
             } catch (IOException failure) {
                 writer.close();
                 throw failure;
@@ -66,6 +68,10 @@ final class BloodFrameProfile implements AutoCloseable {
             && buffers.getAtIndex(JAVA_LONG, 0) == 0;
     }
 
+    long residentSections() {
+        return resources.getAtIndex(JAVA_LONG, 0);
+    }
+
     void record(boolean presented, long now, long nativePresentNs, int pendingSections) throws IOException {
         if (presented && previous != 0) {
             var line = new StringBuilder(160).append(phase).append(',').append(now - previous)
@@ -90,13 +96,15 @@ final class BloodFrameProfile implements AutoCloseable {
             for (int field = 0; field < BUFFER_FIELDS; field++) {
                 line.append(',').append(buffers.getAtIndex(JAVA_LONG, field));
             }
-            writer.write(line.append('\n').toString());
+            writer.write(line.append(',').append(workerMeshNs).append(',').append(staleMeshes).append('\n').toString());
             frames++;
         }
         previous = presented ? now : 0;
         extractNs = 0;
         sectionCallNs = 0;
         rebuilt = 0;
+        workerMeshNs = 0;
+        staleMeshes = 0;
         rebuildBudgetDeferred = false;
     }
 

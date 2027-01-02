@@ -78,13 +78,14 @@ priv extern service Batch {
     @indirect fn draw(address: u64, command: u64, buffer: u64, offset: u64, count: u32, stride: u32)
 }
 
-priv fn batch_features(mut arena: std.arena.SlabArena, resolver: u64, instance: u64, physical: u64, properties: u64) -> u64
+priv fn batch_features(mut arena: std.arena.SlabArena, resolver: u64, instance: u64, physical: u64, properties: u64,
+    capacity: u64) -> u64
     needs { Vulkan, Batch, std.Unsafe } {
     let query = Vulkan.proc(resolver, instance, c"vkGetPhysicalDeviceFeatures2")
     if query == 0 { return 0 }
     let words = std.ffi.Ptr.from_raw<u32>(properties)
     // apiVersion and limits.maxDrawIndirectCount, checked by layout_smoke.c.
-    if words.read() < ((1u32 << 22) | (2u32 << 12)) || words.read_at(140).to_u64() < MAX_RESIDENT_SECTIONS { return 0 }
+    if words.read() < ((1u32 << 22) | (2u32 << 12)) || words.read_at(140).to_u64() < capacity { return 0 }
     let address = copy_to_arena(mut arena, BufferAddressFeatures {})
     let features = copy_to_arena(mut arena, DeviceFeatures2 {
         structure_type: 1000059000, next: address, features: [0u32; 55],

@@ -13,6 +13,7 @@ Package {
             "bloodymod_frame_profile", "bloodymod_frame_resources", "bloodymod_terrain_limits",
             "bloodymod_terrain_section_generation",
             "bloodymod_terrain_buffer_profile",
+            "bloodymod_terrain_mesh_build", "bloodymod_terrain_mesh_upload", "bloodymod_terrain_mesh_discard",
         ]
         windows: Link { libs: ["kernel32"] }
     }

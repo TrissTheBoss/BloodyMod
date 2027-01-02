@@ -63,6 +63,13 @@ pub struct TerrainMeshCounts {
     pub cutout_vertices: u32
 }
 
+@repr(C)
+@derive(Copy)
+pub struct TerrainMeshOutput {
+    pub token: u64 = 0
+    pub bytes: u64 = 0
+}
+
 @export("bloodymod_terrain_probe")
 pub fn terrain_probe(cells: [TerrainCell], quads: [TerrainQuad], mut counts: TerrainMeshCounts) -> i32 {
     counts.opaque_vertices = 0
@@ -76,6 +83,22 @@ pub fn terrain_probe(cells: [TerrainCell], quads: [TerrainQuad], mut counts: Ter
         },
         .Err(_) => 3,
     }
+}
+
+@export("bloodymod_terrain_mesh_build")
+pub fn terrain_mesh_build(cells: [TerrainCell], quads: [TerrainQuad], mut output: TerrainMeshOutput) -> i32 {
+    output = TerrainMeshOutput {}
+    let mesh = build_section(cells, quads) catch { TerrainError.InvalidSnapshot => return INVALID_SURFACE }
+    let bytes = (mesh.opaque.len() + mesh.cutout.len()) * std.mem.size_of<TerrainVertex>()
+    match std.hot.try_box_new_shared(move mesh) {
+        .Ok(handle) => { output = TerrainMeshOutput { token: handle, bytes: bytes }; 0 },
+        .Err(_) => SURFACE_FAILURE,
+    }
+}
+
+@export("bloodymod_terrain_mesh_discard")
+pub fn terrain_mesh_discard(token: u64) -> i32 {
+    if std.hot.try_box_drop<TerrainMesh>(token) { 0 } else { INVALID_SURFACE }
 }
 
 priv fn halo_index(x: u64, y: u64, z: u64) -> u64 { x + z * HALO_EDGE + y * HALO_PLANE }

@@ -29,6 +29,14 @@ final class TerrainSceneSweep {
         if (!List.of("open", "woodland", "cavern").contains(scene)) {
             throw new IllegalArgumentException("Expected open, woodland or cavern, got " + scene);
         }
+        int bloodRadius = switch (System.getenv().getOrDefault("BLOODYMOD_TERRAIN_RADIUS", "2")) {
+            case "3" -> 3;
+            case "4" -> 4;
+            default -> 2;
+        };
+        int width = bloodRadius * 2 + 1;
+        int expectedSections = width * width * 5;
+        int[] distances = bloodRadius > 2 ? new int[] {16, 8} : DISTANCES;
         var builder = context.worldBuilder().setUseConsistentSettings(true).adjustSettings(settings -> {
             settings.setName("BloodyMod " + scene + " sweep");
             settings.setSeed("2604");
@@ -58,14 +66,14 @@ final class TerrainSceneSweep {
             server.runCommand("time set noon");
             server.runCommand("weather clear");
             world.getConnection().waitForChunksRender(false, 800);
-            server.runCommand("fill -40 63 -40 56 63 47 minecraft:stone");
+            server.runCommand("fill -64 63 -64 79 63 79 minecraft:stone");
             if ("woodland".equals(scene)) {
                 plantTrees(server::runCommand);
             } else if ("cavern".equals(scene)) {
                 buildCavern(server::runCommand);
             }
             int previousChunks = Integer.MAX_VALUE;
-            for (int distance : DISTANCES) {
+            for (int distance : distances) {
                 context.runOnClient(client -> {
                     client.options.renderDistance().set(distance);
                     client.options.broadcastOptions();
@@ -73,7 +81,8 @@ final class TerrainSceneSweep {
                 context.waitFor(client -> client.options.getEffectiveRenderDistance() == distance
                     && nearbyChunksLoaded(client, distance), 1800);
                 world.getConnection().waitForChunksRender(false, 800);
-                context.waitFor(client -> SurfaceLifecycleTest.terrainSurface(client).terrainReadyRevision() > 0, 800);
+                context.waitFor(client -> SurfaceLifecycleTest.terrainSurface(client).terrainReadyRevision() > 0
+                    && profile.residentSections() == expectedSections, 800);
                 context.runOnClient(client -> profile.phase("warmup"));
                 context.waitFor(client -> profile.frames >= WARMUP_FRAMES, 800);
                 context.runOnClient(client -> profile.phase(scene + "-r" + distance + "-stationary"));
@@ -95,8 +104,8 @@ final class TerrainSceneSweep {
                     throw new IllegalStateException("Loaded chunk count did not decrease at render distance " + distance);
                 }
                 previousChunks = chunks;
-                LOGGER.info("Scene {} completed at effective render distance {} with {} crossings and {} loaded chunks",
-                    scene, distance, CROSSINGS, chunks);
+                LOGGER.info("Scene {} completed at effective render distance {} with {} crossings and {} loaded chunks, "
+                    + "Blood radius {} and {} resident sections", scene, distance, CROSSINGS, chunks, bloodRadius, expectedSections);
             }
         } finally {
             context.runOnClient(client -> client.options.renderDistance().set(originalDistance));

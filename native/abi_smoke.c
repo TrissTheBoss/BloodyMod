@@ -36,6 +36,8 @@ _Static_assert(offsetof(vulkan_probe_FrameResources, memory_allocations) == 32, 
 _Static_assert(offsetof(vulkan_probe_FrameResources, evicted_sections) == 56, "evicted sections offset");
 _Static_assert(sizeof(vulkan_probe_TerrainBufferProfile) == 32, "terrain cache profile size");
 _Static_assert(offsetof(vulkan_probe_TerrainBufferProfile, reused_buffers) == 24, "reused terrain buffers offset");
+_Static_assert(sizeof(vulkan_probe_TerrainMeshOutput) == 16, "terrain mesh output size");
+_Static_assert(offsetof(vulkan_probe_TerrainMeshOutput, bytes) == 8, "terrain mesh byte count offset");
 
 static void check(int32_t value, int32_t expected) {
     const int32_t trap = blood_last_trap_code();
@@ -87,6 +89,15 @@ int main(void) {
     assert(counts.opaque_vertices == 0 && counts.cutout_vertices == 6);
     check_surface(bloodymod_terrain_probe(cells, 5831, &quad, 1, &counts), 3);
     assert(counts.opaque_vertices == 0 && counts.cutout_vertices == 0);
+    vulkan_probe_TerrainMeshOutput mesh = {1, 2};
+    check_surface(bloodymod_terrain_mesh_build(cells, 5831, &quad, 1, &mesh), 3);
+    assert(mesh.token == 0 && mesh.bytes == 0);
+    check_surface(bloodymod_terrain_mesh_build(cells, 5832, &quad, 1, &mesh), 0);
+    assert(mesh.token != 0 && mesh.bytes == 4 * (sizeof(vulkan_probe_TerrainCorner) + 2 * sizeof(uint32_t)));
+    check_surface(bloodymod_terrain_mesh_upload(0, 0, 0, 0, mesh.token), 3);
+    check_surface(bloodymod_terrain_mesh_discard(mesh.token), 3);
+    check_surface(bloodymod_terrain_mesh_build(cells, 5832, &quad, 1, &mesh), 0);
+    check_surface(bloodymod_terrain_mesh_discard(mesh.token), 0);
     const uint8_t pixel[4] = {255, 255, 255, 255};
     const float matrices[32] = {0};
     check_surface(bloodymod_terrain_atlas_upload(0, 1, 1, pixel, 3), 3);

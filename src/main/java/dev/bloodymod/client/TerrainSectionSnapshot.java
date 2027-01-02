@@ -4,6 +4,7 @@ import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.Arrays;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
@@ -39,6 +40,17 @@ final class TerrainSectionSnapshot {
     private final RandomSource random = RandomSource.create();
     private final ArrayList<BlockStateModelPart> parts = new ArrayList<>();
     private final int[] blockTints = new int[CACHED_TINT_INDICES];
+
+    static boolean hasHalo(ClientLevel level, int sectionX, int sectionZ) {
+        for (int z = sectionZ - 1; z <= sectionZ + 1; z++) {
+            for (int x = sectionX - 1; x <= sectionX + 1; x++) {
+                if (level.getChunk(x, z, ChunkStatus.FULL, false) == null) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
 
     int extract(Minecraft client, int sectionX, int sectionY, int sectionZ,
                 MemorySegment cells, MemorySegment quads) {

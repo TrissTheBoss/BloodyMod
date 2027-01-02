@@ -48,6 +48,7 @@ priv struct WindowRenderer {
     priv terrain_pipeline: u64
     priv terrain_indices: Option<BufferAllocation>
     priv terrain_batched: bool
+    priv terrain_radius: i64
     priv sections: Vec<ResidentSection>
     priv terrain_generation: u64
     priv camera: Option<TerrainCamera>
@@ -127,7 +128,14 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
     })
     let extension = copy_to_arena(mut arena, std.ffi.CStr.as_ptr(c"VK_KHR_swapchain"))
     let batching_requested = (std.sys.Env.var("BLOODYMOD_TERRAIN_DRAWS") ?? "") == "batched"
-    let features = if batching_requested { batch_features(mut arena, resolver, instance, physical, properties) } else { 0 }
+    let terrain_radius = match std.sys.Env.var("BLOODYMOD_TERRAIN_RADIUS") ?? "" {
+        "3" => 3,
+        "4" => MAX_TERRAIN_RADIUS,
+        _ => TERRAIN_RADIUS,
+    }
+    let features = if batching_requested {
+        batch_features(mut arena, resolver, instance, physical, properties, terrain_capacity(terrain_radius))
+    } else { 0 }
     let device_info = copy_to_arena(mut arena, DeviceInfo {
         structure_type: 3, next: features, flags: 0, queue_count: 1, queues: queue_info,
         layer_count: 0, layers: 0, extension_count: 1, extensions: extension, features: 0,
@@ -170,7 +178,7 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
         atlas: .None, atlas_binding: .None,
         terrain_vertex: terrain_vertex, terrain_fragment: terrain_fragment, terrain_layout: 0,
         terrain_pipeline: 0, terrain_indices: .None, terrain_batched: terrain_batched,
-        sections: [], terrain_generation: 0, camera: .None, timestamp_bits: timestamp_bits, timestamp_period: timestamp_period,
+        sections: [], terrain_radius: terrain_radius, terrain_generation: 0, camera: .None, timestamp_bits: timestamp_bits, timestamp_period: timestamp_period,
         timing_request: EMPTY_TERRAIN_TIMING, timing_result: TerrainDrawSample {}, profiling: false, profile: FrameProfile {},
         profile_retained: 0, profile_evicted: 0,
         targets: [], frames: [],

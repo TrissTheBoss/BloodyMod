@@ -205,15 +205,37 @@ pub fn terrain_section_upload(token: u64, x: i32, y: i32, z: i32, cells: [Terrai
             let upload_start = if window.profiling { std.perf.now_ns() } else { 0 }
             if window.profiling { window.profile.mesh_ns += upload_start - mesh_start }
             let origin = SectionOrigin { x: x, y: y, z: z }
-            let status = match try store_section(mut arena, mut window, origin, mesh) {
-                .Ok(_) => 0,
-                .Err(.OutOfDeviceMemory) => TERRAIN_UPLOAD_DEFERRED,
-                .Err(_) => SURFACE_FAILURE,
-            }
-            if window.profiling { window.profile.upload_ns += std.perf.now_ns() - upload_start }
-            return_window(token, move window, status)
+            publish_terrain_mesh(mut arena, token, move window, origin, move mesh, upload_start)
         }
     }
+}
+
+@export("bloodymod_terrain_mesh_upload")
+pub fn terrain_mesh_upload(token: u64, x: i32, y: i32, z: i32, mesh_token: u64) -> i32 {
+    let .Some(mesh) = std.hot.try_box_into_inner<TerrainMesh>(mesh_token) else { return INVALID_SURFACE }
+    if x % 16 != 0 || y % 16 != 0 || z % 16 != 0 { return INVALID_SURFACE }
+    provide { std.Unsafe } {
+        provide { Loader, Vulkan, Draw, Buffer, Batch } {
+            let .Some(window) = std.hot.try_box_take<WindowRenderer>(token) else { return INVALID_SURFACE }
+            let arena = std.arena.SlabArena.new()
+            defer std.arena.SlabArena.free(move arena)
+            let origin = SectionOrigin { x: x, y: y, z: z }
+            let start = if window.profiling { std.perf.now_ns() } else { 0 }
+            publish_terrain_mesh(mut arena, token, move window, origin, move mesh, start)
+        }
+    }
+}
+
+priv fn publish_terrain_mesh(mut arena: std.arena.SlabArena, token: u64, move window: WindowRenderer,
+    origin: SectionOrigin, move mesh: TerrainMesh, start: u64) -> i32
+    needs { Loader, Vulkan, Draw, Buffer, Batch, std.Unsafe } {
+    let status = match try store_section(mut arena, mut window, origin, mesh) {
+        .Ok(_) => 0,
+        .Err(.OutOfDeviceMemory) => TERRAIN_UPLOAD_DEFERRED,
+        .Err(_) => SURFACE_FAILURE,
+    }
+    if window.profiling { window.profile.upload_ns += std.perf.now_ns() - start }
+    return_window(token, move window, status)
 }
 
 @export("bloodymod_terrain_camera")
@@ -253,9 +275,9 @@ pub fn terrain_retain(token: u64, x: i32, y: i32, z: i32, mut retained: u32) -> 
                 let dx = section.origin.x.to_i64() - x.to_i64()
                 let dy = section.origin.y.to_i64() - y.to_i64()
                 let dz = section.origin.z.to_i64() - z.to_i64()
-                if dx >= -TERRAIN_RADIUS * 16 && dx <= TERRAIN_RADIUS * 16
+                if dx >= -window.terrain_radius * 16 && dx <= window.terrain_radius * 16
                     && dy >= -TERRAIN_BELOW * 16 && dy <= TERRAIN_ABOVE * 16
-                    && dz >= -TERRAIN_RADIUS * 16 && dz <= TERRAIN_RADIUS * 16 {
+                    && dz >= -window.terrain_radius * 16 && dz <= window.terrain_radius * 16 {
                     if write != read { window.sections[write] = section }
                     write += 1
                 } else {
@@ -304,7 +326,7 @@ pub fn terrain_limits(token: u64, mut output: TerrainLimits) -> i32 {
     output = TerrainLimits { capacity: 0, radius: 0, below: 0, above: 0 }
     std.hot.try_with_box_mut<WindowRenderer, i32>(token) { _window =>
         output = TerrainLimits {
-            capacity: MAX_RESIDENT_SECTIONS.to_u32(), radius: TERRAIN_RADIUS.to_u32(),
+            capacity: terrain_capacity(_window.terrain_radius).to_u32(), radius: _window.terrain_radius.to_u32(),
             below: TERRAIN_BELOW.to_u32(), above: TERRAIN_ABOVE.to_u32(),
         }
         0

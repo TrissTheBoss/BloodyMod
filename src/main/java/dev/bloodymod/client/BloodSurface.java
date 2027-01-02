@@ -47,6 +47,9 @@ public final class BloodSurface implements GpuSurface {
     private final MethodHandle destroy;
     private final MethodHandle uploadAtlas;
     private final MethodHandle uploadSection;
+    private final MethodHandle buildMesh;
+    private final MethodHandle uploadMesh;
+    private final MethodHandle discardMesh;
     private final MethodHandle uploadCamera;
     private final MethodHandle clearTerrain;
     private final MethodHandle retainTerrain;
@@ -88,6 +91,14 @@ public final class BloodSurface implements GpuSurface {
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, ADDRESS, JAVA_LONG));
         uploadSection = bind(exports, "bloodymod_terrain_section_upload",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG));
+        boolean asyncMeshing = "worker".equals(System.getenv("BLOODYMOD_TERRAIN_MESHING"))
+            && exports.find("bloodymod_terrain_mesh_build").isPresent();
+        buildMesh = asyncMeshing ? bind(exports, "bloodymod_terrain_mesh_build",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS)) : null;
+        uploadMesh = asyncMeshing ? bind(exports, "bloodymod_terrain_mesh_upload",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG)) : null;
+        discardMesh = asyncMeshing ? bind(exports, "bloodymod_terrain_mesh_discard",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG)) : null;
         uploadCamera = bind(exports, "bloodymod_terrain_camera",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, ADDRESS, JAVA_LONG));
         clearTerrain = bind(exports, "bloodymod_terrain_clear", FunctionDescriptor.of(JAVA_INT, JAVA_LONG));
@@ -153,7 +164,7 @@ public final class BloodSurface implements GpuSurface {
             if (status != SUCCESS) {
                 throw new IllegalStateException("Blood terrain limits returned " + status);
             }
-            return new BloodTerrain(output.getAtIndex(JAVA_INT, 0), output.getAtIndex(JAVA_INT, 1),
+            return new BloodTerrain(this, buildMesh != null, output.getAtIndex(JAVA_INT, 0), output.getAtIndex(JAVA_INT, 1),
                 output.getAtIndex(JAVA_INT, 2), output.getAtIndex(JAVA_INT, 3));
         }
     }
@@ -206,7 +217,7 @@ public final class BloodSurface implements GpuSurface {
     public void updateTerrain(Minecraft client) {
         if (terrain != null && !failed) {
             try {
-                terrain.update(client, this);
+                terrain.update(client);
             } catch (RuntimeException failure) {
                 fail(failure);
             }
@@ -252,21 +263,83 @@ public final class BloodSurface implements GpuSurface {
         try {
             long start = profile == null ? 0 : System.nanoTime();
             int status = callTerrainSectionUpload(x, y, z, cells, quads, count);
-            if (profile != null) {
-                profile.sectionCallNs += System.nanoTime() - start;
-            }
-            if (status == TERRAIN_UPLOAD_DEFERRED) {
-                return false;
-            }
-            if (status != SUCCESS) {
-                throw new IllegalStateException("Blood section upload returned " + status);
-            }
-            if (profile != null) {
-                profile.rebuilt++;
-            }
-            return true;
+            return terrainUploadResult(status, start);
         } catch (Throwable failure) {
             throw new IllegalStateException("Blood could not upload a terrain section", failure);
+        }
+    }
+
+    private boolean terrainUploadResult(int status, long start) {
+        if (profile != null) {
+            profile.sectionCallNs += System.nanoTime() - start;
+        }
+        if (status == TERRAIN_UPLOAD_DEFERRED) {
+            return false;
+        }
+        if (status != SUCCESS) {
+            throw new IllegalStateException("Blood section upload returned " + status);
+        }
+        if (profile != null) {
+            profile.rebuilt++;
+        }
+        return true;
+    }
+
+    record BuiltMesh(long token, long bytes, long elapsedNs) {}
+
+    BuiltMesh buildTerrainMesh(int x, int y, int z, MemorySegment cells, MemorySegment quads, long count) {
+        long start = System.nanoTime();
+        try (var scratch = Arena.ofConfined()) {
+            if ((int) threadEnter.invokeExact() != SUCCESS) {
+                throw new IllegalStateException("Blood mesh worker thread entry failed");
+            }
+            try {
+                var output = scratch.allocate(2L * Long.BYTES, Long.BYTES);
+                int status = checked((int) buildMesh.invokeExact(cells, (long) TerrainSectionSnapshot.CELL_COUNT,
+                    quads, count, output), "mesh build");
+                if (status != SUCCESS) {
+                    throw new IllegalStateException("Blood mesh build returned " + status);
+                }
+                long mesh = output.get(JAVA_LONG, 0);
+                if (mesh == 0) {
+                    throw new IllegalStateException("Blood mesh build returned an empty handle");
+                }
+                return new BuiltMesh(mesh, output.getAtIndex(JAVA_LONG, 1), System.nanoTime() - start);
+            } finally {
+                threadLeave.invokeExact();
+            }
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Blood could not build terrain mesh at " + x + ", " + y + ", " + z, failure);
+        }
+    }
+
+    boolean uploadTerrainMesh(int x, int y, int z, long mesh) {
+        int status = -1;
+        try {
+            long start = profile == null ? 0 : System.nanoTime();
+            status = callTerrainMeshUpload(x, y, z, mesh);
+            return terrainUploadResult(status, start);
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Blood could not upload a completed mesh", failure);
+        } finally {
+            if (status != SUCCESS) {
+                discardTerrainMesh(mesh);
+            }
+        }
+    }
+
+    private int callTerrainMeshUpload(int x, int y, int z, long mesh) throws Throwable {
+        return checked((int) uploadMesh.invokeExact(token, x, y, z, mesh), "mesh upload");
+    }
+
+    void discardTerrainMesh(long mesh) {
+        try {
+            int status = checked((int) discardMesh.invokeExact(mesh), "mesh discard");
+            if (status != SUCCESS && status != 3) {
+                throw new IllegalStateException("Blood mesh discard returned " + status);
+            }
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Blood could not discard a terrain mesh", failure);
         }
     }
 

@@ -1,11 +1,18 @@
 namespace vulkan_probe
 
-priv const MAX_RESIDENT_SECTIONS: u64 = 128
+priv const MAX_TERRAIN_RADIUS: i64 = 4
 priv const TERRAIN_RADIUS: i64 = 2
 priv const TERRAIN_BELOW: i64 = 3
 priv const TERRAIN_ABOVE: i64 = 1
+priv const MAX_RESIDENT_SECTIONS: u64 = 405
 priv const MAX_CACHED_TERRAIN_BUFFERS: u64 = 32
 priv const MAX_CACHED_TERRAIN_BYTES: u64 = 4 * 1024 * 1024
+
+priv fn terrain_capacity(radius: i64) -> u64 {
+    if radius == TERRAIN_RADIUS { return 128 }
+    let width = (radius * 2 + 1).to_u64()
+    width * width * (TERRAIN_BELOW + TERRAIN_ABOVE + 1).to_u64()
+}
 
 @derive(Copy)
 priv struct SectionOrigin {
@@ -183,7 +190,7 @@ priv fn store_section(mut arena: std.arena.SlabArena, mut window: WindowRenderer
             break
         }
     }
-    if existing >= MAX_RESIDENT_SECTIONS { fail .FailedCall }
+    if existing >= terrain_capacity(window.terrain_radius) { fail .FailedCall }
     let opaque: Option<TerrainBuffer> = if mesh.opaque.is_empty() { .None } else {
         .Some(upload_section_layer(mut arena, mut window, mesh.opaque)?)
     }
