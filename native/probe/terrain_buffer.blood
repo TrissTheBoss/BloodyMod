@@ -2,6 +2,9 @@ namespace vulkan_probe
 
 priv const INDEX_BUFFER_USAGE: u32 = 64
 priv const INDEX_TYPE_UINT32: u32 = 1
+priv const DEVICE_LOCAL_MEMORY: u32 = 1
+priv const HOST_VISIBLE_COHERENT_MEMORY: u32 = 6
+priv const VK_ERROR_OUT_OF_DEVICE_MEMORY: i32 = -2
 
 @repr(C)
 @derive(Copy)
@@ -105,6 +108,29 @@ priv fn memory_type(memory: MemoryTypes, allowed: u32, required_flags: u32) -> u
     fail .FailedCall
 }
 
+priv fn allocate_host_memory(memory: MemoryTypes, allowed: u32, prefer_device_local: bool,
+    allocate: (u32) -> (i32, u64)) -> u64 fails { DrawError } {
+    let remaining = allowed
+    let passes = if prefer_device_local { 2u64 } else { 1u64 }
+    for pass in 0..passes {
+        let flags = if prefer_device_local && pass == 0 { HOST_VISIBLE_COHERENT_MEMORY | DEVICE_LOCAL_MEMORY }
+            else { HOST_VISIBLE_COHERENT_MEMORY }
+        for i in 0..memory.count {
+            let bit = 1u32 << i
+            if (remaining & bit) == 0 || (memory.flags[i.to_u64()] & flags) != flags { continue }
+            let (status, handle) = allocate(i)
+            if status == VK_ERROR_OUT_OF_DEVICE_MEMORY {
+                remaining = remaining ^ bit
+                continue
+            }
+            check(status)?
+            return required(handle)?
+        }
+    }
+    if remaining != allowed { fail .OutOfDeviceMemory }
+    fail .FailedCall
+}
+
 priv fn upload_terrain(mut arena: std.arena.SlabArena, device: Device, vertices: [TerrainVertex],
     batched: bool) -> TerrainBuffer
     needs { Vulkan, Draw, Buffer, Batch, std.Unsafe } fails { DrawError } {
@@ -164,19 +190,17 @@ priv fn create_host_buffer(mut arena: std.arena.SlabArena, device: Device, bytes
     let requirements = arena.alloc_bytes(std.mem.size_of<BufferRequirements>(), std.mem.align_of<BufferRequirements>())
     Buffer.requirements(device.dispatch.get_buffer_memory_requirements, device.handle, buffer, requirements)
     let requirements = std.ffi.Ptr.from_raw<BufferRequirements>(requirements).read()
-    let memory_type = if prefer_device_local {
-        memory_type(device.memory, requirements.memory_types, 7) catch {
-            DrawError.FailedCall => memory_type(device.memory, requirements.memory_types, 6)?
-            _ => ?
-        }
-    } else {
-        memory_type(device.memory, requirements.memory_types, 6)?
-    }
     let flags = if (usage & ADDRESS_BUFFER_USAGE) != 0 { copy_to_arena(mut arena, AddressAllocationFlags {}) } else { 0 }
-    let allocation = copy_to_arena(mut arena, MemoryAllocation {
-        structure_type: 5, next: flags, size: requirements.size, memory_type: memory_type,
-    })
-    memory = device_create(device, device.dispatch.allocate_memory, allocation)?
+    let allocation = arena.alloc_bytes(std.mem.size_of<MemoryAllocation>(), std.mem.align_of<MemoryAllocation>())
+    let allocation_info = std.ffi.MutPtr.from_raw<MemoryAllocation>(allocation)
+    memory = allocate_host_memory(device.memory, requirements.memory_types, prefer_device_local) { index =>
+        allocation_info.write(MemoryAllocation {
+            structure_type: 5, next: flags, size: requirements.size, memory_type: index,
+        })
+        let handle = 0u64
+        let status = Draw.create(device.dispatch.allocate_memory, device.handle, allocation, 0, mut handle)
+        (status, handle)
+    }?
     check(Buffer.bind(device.dispatch.bind_buffer_memory, device.handle, buffer, memory, 0))?
     BufferAllocation { buffer: buffer, memory: memory, allocated_bytes: requirements.size }
 }
@@ -188,6 +212,49 @@ priv fn destroy_buffer(device: Device, allocation: BufferAllocation) needs { Vul
 
 priv fn destroy_terrain_buffer(device: Device, geometry: TerrainBuffer) needs { Vulkan, Draw } {
     destroy_buffer(device, BufferAllocation { buffer: geometry.buffer, memory: geometry.memory, allocated_bytes: geometry.allocated_bytes })
+}
+
+test "host buffer allocation retries compatible types after device memory exhaustion" {
+    let flags = [0u32; 32]
+    flags[0] = 7
+    flags[1] = 7
+    flags[2] = 3
+    flags[3] = 7
+    flags[4] = 6
+    let memory = MemoryTypes { count: 5, flags: move flags }
+    let attempts: Vec<u32> = []
+    let result = try allocate_host_memory(memory, 0b11110, true) { index =>
+        attempts.push(index)
+        if index == 4 { (0, 42u64) } else { (VK_ERROR_OUT_OF_DEVICE_MEMORY, 0u64) }
+    }
+    assert result is .Ok(42)
+    assert attempts.len() == 3
+    assert attempts[0] == 1
+    assert attempts[1] == 3
+    assert attempts[2] == 4
+}
+
+test "host buffer allocation distinguishes exhaustion from other failures" {
+    let flags = [0u32; 32]
+    flags[0] = 6
+    flags[1] = 7
+    let memory = MemoryTypes { count: 2, flags: move flags }
+    let attempts: Vec<u32> = []
+    let exhausted = try allocate_host_memory(memory, 3, true) { index =>
+        attempts.push(index)
+        (VK_ERROR_OUT_OF_DEVICE_MEMORY, 0u64)
+    }
+    assert exhausted is .Err(DrawError.OutOfDeviceMemory)
+    assert attempts.len() == 2
+    attempts.clear()
+    let failed = try allocate_host_memory(memory, 3, true) { index =>
+        attempts.push(index)
+        // VK_ERROR_DEVICE_LOST
+        (-4, 0u64)
+    }
+    assert failed is .Err(DrawError.FailedCall)
+    assert attempts.len() == 1
+    assert attempts[0] == 1
 }
 
 priv fn terrain_probe_mesh() -> TerrainMesh fails { DrawError } {

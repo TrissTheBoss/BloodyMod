@@ -45,3 +45,13 @@ The RX 6800 XT comparison used direct draws, the same native libraries, the dens
 Rebuild CPU time sums snapshot extraction and the native section call. The moving capture sums present intervals across the route, including the test's wait for each region to become ready. Peak drawn indices differed by less than 1% across the three runs. The 3 ms default reduced moving-frame p95 by about 13% and lengthened the route by about 6% in this capture. Moving-frame p99 was about 23.4 ms in both the control and the 3 ms run.
 
 `gradlew.bat build runClientGameTest --offline --no-daemon` passed on the 3 ms build in direct mode and in a separate batched run with Vulkan synchronization validation. The batched run passed four resize, minimize and restore cycles, missing-halo recovery, a dimension switch and two world exits that released all section geometry.
+
+## Mapped buffer allocation fallback
+
+Blood tries compatible host-visible, coherent device-local types first for terrain vertices and indices. If an allocation returns `VK_ERROR_OUT_OF_DEVICE_MEMORY`, it tries the remaining compatible types once each, including host-visible, coherent memory. Host buffers that do not request device-local memory try compatible types in Vulkan's reported order. Other Vulkan errors stop the retry. If all attempted types are exhausted, Blood reports a distinct error internally and uses the existing surface failure status at the ABI.
+
+Two native tests inject allocation results. They verify preferred ordering, retry through device-memory exhaustion, exclusion of incompatible types, exhaustion reporting, and immediate termination on a device-loss result. The indexed Vulkan probe exercised the rebuilt allocator on hardware. The test did not exhaust the real GPU heaps.
+
+The locked `native/build.ps1` run passed nine native tests, checks, lint with advisory findings and all builds with Blood 0.0.26 (`2be6ca2d`, store vintage `33f2e756`) and the `std-store-0.0.26-99ce75448415` sysroot. The Win64 C ABI smoke test and Khronos 1.4.309 header layout checks passed.
+
+Direct and batched `gradlew.bat build runClientGameTest --offline --no-daemon` runs passed with Khronos Vulkan synchronization validation. Both modes recovered pending terrain after a missing chunk, passed four resize, minimize and restore cycles, and released all section geometry on two world exits.

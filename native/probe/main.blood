@@ -80,6 +80,7 @@ pub fn main() -> u8 {
             draw_probe(mut arena, resolver, instance, enumerate, count, args[0]) catch {
                 DrawError.MissingProc => return 11,
                 DrawError.FailedCall => return 12,
+                DrawError.OutOfDeviceMemory => return 12,
                 DrawError.NoGraphicsQueue => return 13,
                 DrawError.InvalidShader => return 14,
                 DrawError.SurfaceUnavailable => return 15,

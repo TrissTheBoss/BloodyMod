@@ -10,6 +10,7 @@ priv struct Device {
 priv enum DrawError {
     MissingProc
     FailedCall
+    OutOfDeviceMemory
     NoGraphicsQueue
     InvalidShader
     SurfaceUnavailable
