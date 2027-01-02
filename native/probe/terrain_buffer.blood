@@ -58,6 +58,7 @@ priv struct TerrainBuffer {
     priv buffer: u64
     priv memory: u64
     priv vertices: u32
+    priv capacity_vertices: u32
     priv address: u64
     priv allocated_bytes: u64
 }
@@ -132,26 +133,34 @@ priv fn allocate_host_memory(memory: MemoryTypes, allowed: u32, prefer_device_lo
 }
 
 priv fn upload_terrain(mut arena: std.arena.SlabArena, device: Device, vertices: [TerrainVertex],
-    batched: bool) -> TerrainBuffer
+    batched: bool, cached: Option<TerrainBuffer>) -> TerrainBuffer
     needs { Vulkan, Draw, Buffer, Batch, std.Unsafe } fails { DrawError } {
+    let geometry = cached
+    errdefer { if geometry is .Some(buffer) { destroy_terrain_buffer(device, buffer) } }
     if vertices.is_empty() || vertices.len() % 4 != 0 || vertices.len() > MAX_SECTION_QUADS * 4 { fail .FailedCall }
     let bytes = vertices.len() * std.mem.size_of<TerrainVertex>()
-    let usage = if batched { ADDRESS_BUFFER_USAGE } else { 128 }
-    let staging = create_host_buffer(mut arena, device, bytes, usage, true)?
-    errdefer destroy_buffer(device, staging)
-    let address = if batched { buffer_address(mut arena, device, staging.buffer)? } else { 0 }
+    if geometry.is_none() {
+        let usage = if batched { ADDRESS_BUFFER_USAGE } else { 128 }
+        let allocation = create_host_buffer(mut arena, device, bytes, usage, true)?
+        errdefer destroy_buffer(device, allocation)
+        let address = if batched { buffer_address(mut arena, device, allocation.buffer)? } else { 0 }
+        geometry = .Some(TerrainBuffer { buffer: allocation.buffer, memory: allocation.memory, vertices: 0,
+            capacity_vertices: vertices.len().to_u32(), address: address, allocated_bytes: allocation.allocated_bytes })
+    }
+    let .Some(buffer) = geometry else { fail .FailedCall }
+    if vertices.len() > buffer.capacity_vertices.to_u64() { fail .FailedCall }
     let map = device.dispatch.map_memory
     let unmap = device.dispatch.unmap_memory
     let mapped = 0u64
-    check(Buffer.map(map, device.handle, staging.memory, 0, bytes, 0, mut mapped))?
-    defer Buffer.unmap(unmap, device.handle, staging.memory)
+    check(Buffer.map(map, device.handle, buffer.memory, 0, bytes, 0, mut mapped))?
+    defer Buffer.unmap(unmap, device.handle, buffer.memory)
     let target = std.ffi.MutPtr.from_raw<TerrainVertex>(required(mapped)?)
     for i in 0..vertices.len() {
         let vertex = vertices[i]
         target.write_at(i, move vertex)
     }
-    TerrainBuffer { buffer: staging.buffer, memory: staging.memory, vertices: vertices.len().to_u32(), address: address,
-        allocated_bytes: staging.allocated_bytes }
+    buffer.vertices = vertices.len().to_u32()
+    buffer
 }
 
 priv fn create_quad_indices(mut arena: std.arena.SlabArena, device: Device, quads: u64) -> BufferAllocation

@@ -53,12 +53,12 @@ priv fn count_geometry(section: ResidentSection, mut allocations: u64, mut bytes
 pub fn frame_resources(token: u64, mut output: FrameResources) -> i32 {
     output = FrameResources {}
     std.hot.try_with_box_mut<WindowRenderer, i32>(token) { window =>
-        let allocations = 0u64
+        let allocations = window.terrain_cache.buffers.len()
         let resident_bytes = 0u64
         let retired_bytes = 0u64
         for section in window.sections { count_geometry(section, mut allocations, mut resident_bytes) }
         for item in window.retired { count_geometry(item.section, mut allocations, mut retired_bytes) }
-        let other_bytes = 0u64
+        let other_bytes = window.terrain_cache.bytes
         if window.atlas is .Some(atlas) {
             allocations += 1
             other_bytes += atlas.allocated_bytes
@@ -85,6 +85,29 @@ pub fn frame_resources(token: u64, mut output: FrameResources) -> i32 {
         }
         window.profile_retained = 0
         window.profile_evicted = 0
+        0
+    } ?? INVALID_SURFACE
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TerrainBufferProfile {
+    pub cached_buffers: u64 = 0
+    pub cached_bytes: u64 = 0
+    pub created_buffers: u64 = 0
+    pub reused_buffers: u64 = 0
+}
+
+@export("bloodymod_terrain_buffer_profile")
+pub fn terrain_buffer_profile(token: u64, mut output: TerrainBufferProfile) -> i32 {
+    output = TerrainBufferProfile {}
+    std.hot.try_with_box_mut<WindowRenderer, i32>(token) { window =>
+        output = TerrainBufferProfile {
+            cached_buffers: window.terrain_cache.buffers.len(), cached_bytes: window.terrain_cache.bytes,
+            created_buffers: window.profile_buffer_creates, reused_buffers: window.profile_buffer_reuses,
+        }
+        window.profile_buffer_creates = 0
+        window.profile_buffer_reuses = 0
         0
     } ?? INVALID_SURFACE
 }

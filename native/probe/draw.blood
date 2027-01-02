@@ -122,7 +122,7 @@ priv fn draw_probe(mut arena: std.arena.SlabArena, resolver: u64, instance: u64,
     defer Draw.destroy(shader_destroy, handle, vertex, 0)
     defer Draw.destroy(shader_destroy, handle, fragment, 0)
     let mesh = terrain_probe_mesh()?
-    let buffer = upload_terrain(mut arena, device, mesh.opaque, false)?
+    let buffer = upload_terrain(mut arena, device, mesh.opaque, false, .None)?
     defer destroy_terrain_buffer(device, buffer)
     let indices = create_quad_indices(mut arena, device, 1)?
     defer destroy_buffer(device, indices)

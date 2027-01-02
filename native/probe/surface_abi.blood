@@ -259,7 +259,7 @@ pub fn terrain_retain(token: u64, x: i32, y: i32, z: i32, mut retained: u32) -> 
                     if write != read { window.sections[write] = section }
                     write += 1
                 } else {
-                    retire_section(mut window, section)
+                    retire_section(mut window, section, true)
                 }
             }
             while window.sections.len() > write {

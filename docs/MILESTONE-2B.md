@@ -63,3 +63,20 @@ Section upload returns ABI status 4 when its buffer allocation runs out of compa
 Set `BLOODYMOD_TEST_MEMORY_PRESSURE=1` for the Fabric lifecycle game test. A game-test-only mixin injects status 4 at the upload boundary for one resident section on successive attempts. The test checks that presents continue, the prior generation stays resident, the retry is paced, and the section publishes a new generation once the injection is released. Native allocator tests separately inject Vulkan allocation failures.
 
 The locked `native/build.ps1` workflow passed nine native tests, checks, lint with advisory findings and all builds with Blood 0.0.26 (`2be6ca2d`, store vintage `33f2e756`) and the `std-store-0.0.26-99ce75448415` sysroot. Win64 ABI smoke and Vulkan header layout checks passed. Direct and batched `gradlew.bat build runClientGameTest --offline --no-daemon` runs passed the memory pressure and missing-halo tests under Vulkan synchronization validation. Both also passed resize, minimize and restore, dimension switching, and two world exits that released all section geometry.
+
+## Terrain vertex buffer reuse
+
+Blood can reuse a whole terrain vertex buffer after the last submission that used it completes. It chooses the smallest cached buffer that fits, up to twice the requested vertex capacity. The cache holds at most 32 buffers and 4 MiB of Vulkan allocations. An exhausted fresh allocation drains the idle cache and retries once before returning the existing retryable exhaustion status. Terrain clear destroys cached buffers and marks outstanding retired buffers for destruction once their submissions complete.
+
+`bloodymod_terrain_buffer_profile` takes the render-thread surface token and writes to an exclusive 8-byte-aligned, 32-byte output record. Its four unsigned 64-bit fields hold the cached buffer count, cached allocation bytes, fresh buffer uploads and reused buffer uploads. A successful read resets the upload counters. Status 0 indicates success and 3 indicates an invalid token and clears the output. Check the Blood trap immediately on the same thread. The frame CSV appends these four fields when profiling. Live allocation totals in `bloodymod_frame_resources` include cached buffers, with resident and retired geometry tracked by their existing fields.
+
+On the RX 6800 XT, the direct-draw dense woodland capture used `gradlew.bat build runClientGameTest --offline --no-daemon` with `BLOODYMOD_DENSE_TERRAIN_ROUTE=1` and Vulkan validation disabled. Each moving phase finished 31 crossings, retained 3,100 entries and evicted 775. The fixture returned 26,064 opaque and 5,568 cutout vertices in each run, and peak drawn indices differed by less than 1%.
+
+| Moving phase | Frames | Sections rebuilt | Native upload median / p95 (ms) | Frame median / p95 / p99 (ms) | Peak Vulkan allocations (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Milestone 2B control at `1557038` | 547 | 790 | 1.02 / 2.46 | 8.49 / 18.18 / 25.47 | 32.96 |
+| Reusable vertex buffers | 552 | 802 | 0.07 / 1.39 | 8.48 / 13.25 / 16.52 | 35.52 |
+
+The cache supplied 807 of the 1,170 successfully uploaded buffers in the moving capture, with 363 fresh uploads. It peaked at 32 buffers and 3.30 MiB. Moving-frame p95 was about 27% lower in this pair. Peak Blood-owned Vulkan allocation bytes increased by about 2.56 MiB.
+
+The locked `native/build.ps1` run passed ten native tests, checks, lint with advisory findings and all builds with Blood 0.0.26 (`2be6ca2d`, store vintage `33f2e756`) and the `std-store-0.0.26-99ce75448415` sysroot. The indexed Vulkan probe, Win64 ABI smoke and Vulkan header layout checks passed. Direct and batched client lifecycle runs under Vulkan synchronization validation both reused buffers and passed resizing, reload, missing-halo recovery, simulated memory pressure and two world exits that released resident, retired and cached geometry.

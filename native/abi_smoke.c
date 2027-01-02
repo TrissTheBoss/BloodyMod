@@ -34,6 +34,8 @@ _Static_assert(offsetof(vulkan_probe_TerrainDrawSample, indices) == 48, "draw sa
 _Static_assert(offsetof(vulkan_probe_FrameResources, resident_geometry_bytes) == 16, "resident allocated bytes offset");
 _Static_assert(offsetof(vulkan_probe_FrameResources, memory_allocations) == 32, "live allocations offset");
 _Static_assert(offsetof(vulkan_probe_FrameResources, evicted_sections) == 56, "evicted sections offset");
+_Static_assert(sizeof(vulkan_probe_TerrainBufferProfile) == 32, "terrain cache profile size");
+_Static_assert(offsetof(vulkan_probe_TerrainBufferProfile, reused_buffers) == 24, "reused terrain buffers offset");
 
 static void check(int32_t value, int32_t expected) {
     const int32_t trap = blood_last_trap_code();
@@ -114,6 +116,10 @@ int main(void) {
         && resources.resident_geometry_bytes == 0 && resources.retired_geometry_bytes == 0
         && resources.memory_allocations == 0 && resources.memory_bytes == 0
         && resources.retained_sections == 0 && resources.evicted_sections == 0);
+    vulkan_probe_TerrainBufferProfile buffers = {1, 2, 3, 4};
+    check_surface(bloodymod_terrain_buffer_profile(0, &buffers), 3);
+    assert(buffers.cached_buffers == 0 && buffers.cached_bytes == 0
+        && buffers.created_buffers == 0 && buffers.reused_buffers == 0);
     vulkan_probe_TerrainTiming timing = {1, 2, 3};
     check_surface(bloodymod_terrain_timing_tagged(0, 100, 1, &timing), 3);
     assert(timing.submitted_ns == 0 && timing.revision == 0 && timing.elapsed_ns == 0);

@@ -67,6 +67,9 @@ priv struct WindowRenderer {
     priv submitted: u64
     priv completed: u64
     priv retired: Vec<RetiredSection>
+    priv terrain_cache: TerrainBufferCache
+    priv profile_buffer_creates: u64
+    priv profile_buffer_reuses: u64
 }
 
 priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module: u64, shader_path: std.ffi.CStr) -> WindowRenderer
@@ -173,6 +176,7 @@ priv fn open_window_renderer(mut arena: std.arena.SlabArena, window: u64, module
         targets: [], frames: [],
         first_frame_scratch: .Some(std.arena.SlabArena.new()), second_frame_scratch: .Some(std.arena.SlabArena.new()),
         frame_index: 0, submitted: 0, completed: 0, retired: [],
+        terrain_cache: TerrainBufferCache { buffers: [], bytes: 0 }, profile_buffer_creates: 0, profile_buffer_reuses: 0,
     }
 }
 

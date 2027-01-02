@@ -4,6 +4,8 @@ priv const MAX_RESIDENT_SECTIONS: u64 = 128
 priv const TERRAIN_RADIUS: i64 = 2
 priv const TERRAIN_BELOW: i64 = 3
 priv const TERRAIN_ABOVE: i64 = 1
+priv const MAX_CACHED_TERRAIN_BUFFERS: u64 = 32
+priv const MAX_CACHED_TERRAIN_BYTES: u64 = 4 * 1024 * 1024
 
 @derive(Copy)
 priv struct SectionOrigin {
@@ -24,6 +26,12 @@ priv struct ResidentSection {
 priv struct RetiredSection {
     priv section: ResidentSection
     priv after: u64
+    priv reusable: bool
+}
+
+priv struct TerrainBufferCache {
+    priv buffers: Vec<TerrainBuffer>
+    priv bytes: u64
 }
 
 @derive(Copy)
@@ -58,25 +66,75 @@ priv fn matrix_from_slice(values: [f32]) -> math.Mat4 {
     )
 }
 
-priv fn destroy_section(device: Device, section: ResidentSection) needs { Vulkan, Draw } {
-    if section.opaque is .Some(geometry) { destroy_terrain_buffer(device, geometry) }
-    if section.cutout is .Some(geometry) { destroy_terrain_buffer(device, geometry) }
+priv fn take_terrain_buffer(mut cache: TerrainBufferCache, vertices: u64) -> Option<TerrainBuffer> {
+    let best = cache.buffers.len()
+    let best_capacity = vertices * 2 + 1
+    for i in 0..cache.buffers.len() {
+        let capacity = cache.buffers[i].capacity_vertices.to_u64()
+        if capacity >= vertices && capacity < best_capacity {
+            best = i
+            best_capacity = capacity
+            if capacity == vertices { break }
+        }
+    }
+    if best == cache.buffers.len() { return .None }
+    let buffer = cache.buffers.swap_remove(best) catch { std.NotFound { .. } => return .None }
+    cache.bytes -= buffer.allocated_bytes
+    .Some(buffer)
+}
+
+test "terrain buffer cache uses allocation capacity and takes the closest fit" {
+    let cache = TerrainBufferCache { buffers: [
+        TerrainBuffer { buffer: 1, memory: 1, address: 0, vertices: 16, capacity_vertices: 64, allocated_bytes: 4096 },
+        TerrainBuffer { buffer: 2, memory: 2, address: 0, vertices: 16, capacity_vertices: 32, allocated_bytes: 2048 },
+        TerrainBuffer { buffer: 3, memory: 3, address: 0, vertices: 16, capacity_vertices: 128, allocated_bytes: 8192 },
+    ], bytes: 14336 }
+    let .Some(buffer) = take_terrain_buffer(mut cache, 32) else { assert false; return }
+    assert buffer.capacity_vertices == 32
+    assert cache.bytes == 12288
+    assert cache.buffers.len() == 2
+    assert take_terrain_buffer(mut cache, 16).is_none()
+    assert take_terrain_buffer(mut cache, 132).is_none()
+    assert cache.bytes == 12288
+}
+
+priv fn release_terrain_buffer(mut window: WindowRenderer, buffer: TerrainBuffer, reusable: bool) needs { Vulkan, Draw } {
+    if reusable && window.terrain_cache.buffers.len() < MAX_CACHED_TERRAIN_BUFFERS
+        && buffer.allocated_bytes <= MAX_CACHED_TERRAIN_BYTES - window.terrain_cache.bytes {
+        window.terrain_cache.buffers.push(buffer)
+        window.terrain_cache.bytes += buffer.allocated_bytes
+    } else {
+        destroy_terrain_buffer(window.device, buffer)
+    }
+}
+
+priv fn drain_terrain_cache(mut window: WindowRenderer) needs { Vulkan, Draw } {
+    for buffer in window.terrain_cache.buffers { destroy_terrain_buffer(window.device, buffer) }
+    window.terrain_cache.buffers.clear()
+    window.terrain_cache.bytes = 0
+}
+
+priv fn release_section(mut window: WindowRenderer, section: ResidentSection, reusable: bool) needs { Vulkan, Draw } {
+    if section.opaque is .Some(geometry) { release_terrain_buffer(mut window, geometry, reusable) }
+    if section.cutout is .Some(geometry) { release_terrain_buffer(mut window, geometry, reusable) }
 }
 
 priv fn clear_sections(mut window: WindowRenderer) needs { Vulkan, Draw } {
+    drain_terrain_cache(mut window)
+    for i in 0..window.retired.len() { window.retired[i].reusable = false }
     while !window.sections.is_empty() {
         let section = window.sections.pop() catch { std.NotFound { .. } => break }
-        retire_section(mut window, section)
+        retire_section(mut window, section, false)
     }
     window.sections.clear()
     window.camera = .None
 }
 
-priv fn retire_section(mut window: WindowRenderer, section: ResidentSection) needs { Vulkan, Draw } {
+priv fn retire_section(mut window: WindowRenderer, section: ResidentSection, reusable: bool) needs { Vulkan, Draw } {
     if window.completed >= window.submitted {
-        destroy_section(window.device, section)
+        release_section(mut window, section, reusable)
     } else {
-        window.retired.push(RetiredSection { section: section, after: window.submitted })
+        window.retired.push(RetiredSection { section: section, after: window.submitted, reusable: reusable })
     }
 }
 
@@ -85,7 +143,7 @@ priv fn collect_retired(mut window: WindowRenderer) needs { Vulkan, Draw } {
     for read in 0..window.retired.len() {
         let item = window.retired[read]
         if item.after <= window.completed {
-            destroy_section(window.device, item.section)
+            release_section(mut window, item.section, item.reusable)
         } else {
             if write != read { window.retired[write] = item }
             write += 1
@@ -94,6 +152,25 @@ priv fn collect_retired(mut window: WindowRenderer) needs { Vulkan, Draw } {
     while window.retired.len() > write {
         let _ = window.retired.pop() catch { std.NotFound { .. } => break }
     }
+}
+
+priv fn upload_section_layer(mut arena: std.arena.SlabArena, mut window: WindowRenderer, vertices: [TerrainVertex])
+    -> TerrainBuffer needs { Vulkan, Draw, Buffer, Batch, std.Unsafe } fails { DrawError } {
+    let cached = take_terrain_buffer(mut window.terrain_cache, vertices.len())
+    let buffer = upload_terrain(mut arena, window.device, vertices, window.terrain_batched, cached) catch {
+        DrawError.OutOfDeviceMemory => {
+            // Idle incompatible sizes should not prevent a fresh allocation.
+            if window.terrain_cache.buffers.is_empty() { fail .OutOfDeviceMemory }
+            drain_terrain_cache(mut window)
+            upload_terrain(mut arena, window.device, vertices, window.terrain_batched, .None)?
+        }
+        _ => ?
+    }
+    if window.profiling {
+        if cached.is_some() { window.profile_buffer_reuses += 1 }
+        else { window.profile_buffer_creates += 1 }
+    }
+    buffer
 }
 
 priv fn store_section(mut arena: std.arena.SlabArena, mut window: WindowRenderer, origin: SectionOrigin, mesh: TerrainMesh)
@@ -108,11 +185,11 @@ priv fn store_section(mut arena: std.arena.SlabArena, mut window: WindowRenderer
     }
     if existing >= MAX_RESIDENT_SECTIONS { fail .FailedCall }
     let opaque: Option<TerrainBuffer> = if mesh.opaque.is_empty() { .None } else {
-        .Some(upload_terrain(mut arena, window.device, mesh.opaque, window.terrain_batched)?)
+        .Some(upload_section_layer(mut arena, mut window, mesh.opaque)?)
     }
     errdefer { if opaque is .Some(geometry) { destroy_terrain_buffer(window.device, geometry) } }
     let cutout: Option<TerrainBuffer> = if mesh.cutout.is_empty() { .None } else {
-        .Some(upload_terrain(mut arena, window.device, mesh.cutout, window.terrain_batched)?)
+        .Some(upload_section_layer(mut arena, mut window, mesh.cutout)?)
     }
     window.terrain_generation += 1
     let replacement = ResidentSection { origin: origin, generation: window.terrain_generation, opaque: opaque, cutout: cutout }
@@ -121,7 +198,7 @@ priv fn store_section(mut arena: std.arena.SlabArena, mut window: WindowRenderer
     } else {
         let old = window.sections[existing]
         window.sections[existing] = replacement
-        retire_section(mut window, old)
+        retire_section(mut window, old, true)
     }
 }
 

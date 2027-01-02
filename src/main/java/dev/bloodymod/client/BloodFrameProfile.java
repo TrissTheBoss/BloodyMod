@@ -13,9 +13,11 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 final class BloodFrameProfile implements AutoCloseable {
     private static final int NATIVE_FIELDS = 9;
     private static final int RESOURCE_FIELDS = 8;
+    private static final int BUFFER_FIELDS = 4;
     private final Arena arena = Arena.ofConfined();
     final MemorySegment nativeSample = arena.allocate(NATIVE_FIELDS * 8L, 8);
     final MemorySegment resources = arena.allocate(RESOURCE_FIELDS * 8L, 8);
+    final MemorySegment buffers = arena.allocate(BUFFER_FIELDS * 8L, 8);
     final MemorySegment drawSample = arena.allocate(7 * 8L, 8);
     private final BufferedWriter writer;
     private long previous;
@@ -36,7 +38,8 @@ final class BloodFrameProfile implements AutoCloseable {
                     + "resident_sections,retired_sections,resident_geometry_bytes,retired_geometry_bytes,"
                     + "memory_allocations,memory_bytes,retained_sections,evicted_sections,"
                     + "terrain_gpu_ns,gpu_draw_calls,gpu_draw_entries,gpu_indices,native_present_ns,"
-                    + "pending_sections,rebuild_budget_deferred\n");
+                    + "pending_sections,rebuild_budget_deferred,cached_buffers,cached_buffer_bytes,"
+                    + "created_buffers,reused_buffers\n");
             } catch (IOException failure) {
                 writer.close();
                 throw failure;
@@ -59,7 +62,8 @@ final class BloodFrameProfile implements AutoCloseable {
     }
 
     boolean geometryReleased() {
-        return resources.getAtIndex(JAVA_LONG, 0) == 0 && resources.getAtIndex(JAVA_LONG, 1) == 0;
+        return resources.getAtIndex(JAVA_LONG, 0) == 0 && resources.getAtIndex(JAVA_LONG, 1) == 0
+            && buffers.getAtIndex(JAVA_LONG, 0) == 0;
     }
 
     void record(boolean presented, long now, long nativePresentNs, int pendingSections) throws IOException {
@@ -81,8 +85,12 @@ final class BloodFrameProfile implements AutoCloseable {
             } else {
                 line.append(",,,,");
             }
-            writer.write(line.append(',').append(nativePresentNs).append(',').append(pendingSections)
-                .append(',').append(rebuildBudgetDeferred ? 1 : 0).append('\n').toString());
+            line.append(',').append(nativePresentNs).append(',').append(pendingSections)
+                .append(',').append(rebuildBudgetDeferred ? 1 : 0);
+            for (int field = 0; field < BUFFER_FIELDS; field++) {
+                line.append(',').append(buffers.getAtIndex(JAVA_LONG, field));
+            }
+            writer.write(line.append('\n').toString());
             frames++;
         }
         previous = presented ? now : 0;

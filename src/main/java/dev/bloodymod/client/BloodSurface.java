@@ -56,6 +56,7 @@ public final class BloodSurface implements GpuSurface {
     private final boolean detailedTerrainTiming;
     private final MethodHandle profileCall;
     private final MethodHandle resourceProfileCall;
+    private final MethodHandle bufferProfileCall;
     private final MethodHandle profileGpuCall;
     private BloodFrameProfile profile;
     private boolean profileGpuUnavailable;
@@ -107,6 +108,8 @@ public final class BloodSurface implements GpuSurface {
             "bloodymod_frame_profile", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS));
         resourceProfileCall = profileCall == null ? null : bind(exports, "bloodymod_frame_resources",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS));
+        bufferProfileCall = profileCall == null || exports.find("bloodymod_terrain_buffer_profile").isEmpty() ? null
+            : bind(exports, "bloodymod_terrain_buffer_profile", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS));
         profileGpuCall = profileCall == null || terrainTiming != null ? null : bind(exports, "bloodymod_terrain_draw_sample",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, ADDRESS));
     }
@@ -230,6 +233,12 @@ public final class BloodSurface implements GpuSurface {
         int resourceStatus = checked((int) resourceProfileCall.invokeExact(token, profile.resources), "frame resources");
         if (resourceStatus != SUCCESS) {
             throw new IllegalStateException("Blood frame resources returned " + resourceStatus);
+        }
+        if (bufferProfileCall != null) {
+            int bufferStatus = checked((int) bufferProfileCall.invokeExact(token, profile.buffers), "terrain buffers");
+            if (bufferStatus != SUCCESS) {
+                throw new IllegalStateException("Blood terrain buffer profile returned " + bufferStatus);
+            }
         }
     }
 

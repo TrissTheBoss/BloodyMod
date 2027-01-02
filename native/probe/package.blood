@@ -12,6 +12,7 @@ Package {
             "bloodymod_terrain_draw_sample",
             "bloodymod_frame_profile", "bloodymod_frame_resources", "bloodymod_terrain_limits",
             "bloodymod_terrain_section_generation",
+            "bloodymod_terrain_buffer_profile",
         ]
         windows: Link { libs: ["kernel32"] }
     }
