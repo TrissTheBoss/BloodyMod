@@ -2,6 +2,7 @@ package dev.bloodymod.client;
 
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
+import java.util.Arrays;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
@@ -9,9 +10,12 @@ import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
@@ -20,6 +24,7 @@ import static java.lang.foreign.ValueLayout.JAVA_SHORT;
 
 final class TerrainSectionSnapshot {
     private static final int HALO_EDGE = 18;
+    private static final int HALO_CHUNKS = 3;
     static final int CELL_COUNT = HALO_EDGE * HALO_EDGE * HALO_EDGE;
     static final int CELL_SIZE = 8;
     static final int QUAD_SIZE = 88;
@@ -28,26 +33,50 @@ final class TerrainSectionSnapshot {
         Direction.DOWN, Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST
     };
 
-    static int extract(Minecraft client, int sectionX, int sectionY, int sectionZ,
-                               MemorySegment cells, MemorySegment quads) {
+    private final LevelChunk[] chunks = new LevelChunk[HALO_CHUNKS * HALO_CHUNKS];
+    private final BlockPos.MutableBlockPos position = new BlockPos.MutableBlockPos();
+    private final RandomSource random = RandomSource.create();
+    private final ArrayList<BlockStateModelPart> parts = new ArrayList<>();
+
+    int extract(Minecraft client, int sectionX, int sectionY, int sectionZ,
+                MemorySegment cells, MemorySegment quads) {
         var level = client.level;
-        for (int z = Math.floorDiv(sectionZ - 1, 16); z <= Math.floorDiv(sectionZ + 16, 16); z++) {
-            for (int x = Math.floorDiv(sectionX - 1, 16); x <= Math.floorDiv(sectionX + 16, 16); x++) {
-                if (level.getChunk(x, z, ChunkStatus.FULL, false) == null) {
-                    return -1;
+        int firstX = SectionPos.blockToSectionCoord(sectionX - 1);
+        int lastX = SectionPos.blockToSectionCoord(sectionX + 16);
+        int firstZ = SectionPos.blockToSectionCoord(sectionZ - 1);
+        int lastZ = SectionPos.blockToSectionCoord(sectionZ + 16);
+        try {
+            for (int z = firstZ; z <= lastZ; z++) {
+                for (int x = firstX; x <= lastX; x++) {
+                    if (!(level.getChunk(x, z, ChunkStatus.FULL, false) instanceof LevelChunk chunk)) {
+                        return -1;
+                    }
+                    chunks[(z - firstZ) * HALO_CHUNKS + x - firstX] = chunk;
                 }
             }
+            return writeSnapshot(client, sectionX, sectionY, sectionZ, firstX, firstZ, cells, quads);
+        } finally {
+            Arrays.fill(chunks, null);
+            parts.clear();
         }
+    }
+
+    private int writeSnapshot(Minecraft client, int sectionX, int sectionY, int sectionZ,
+                              int firstChunkX, int firstChunkZ, MemorySegment cells, MemorySegment quads) {
+        var level = client.level;
         var models = client.getModelManager().getBlockStateModelSet();
-        var position = new BlockPos.MutableBlockPos();
-        var random = RandomSource.create();
-        var parts = new ArrayList<BlockStateModelPart>();
         int cursor = 0;
         for (int y = -1; y <= 16; y++) {
             for (int z = -1; z <= 16; z++) {
+                int worldZ = sectionZ + z;
+                int row = (SectionPos.blockToSectionCoord(worldZ) - firstChunkZ) * HALO_CHUNKS;
                 for (int x = -1; x <= 16; x++) {
-                    position.set(sectionX + x, sectionY + y, sectionZ + z);
-                    var state = level.getBlockState(position);
+                    int worldX = sectionX + x;
+                    position.set(worldX, sectionY + y, worldZ);
+                    var chunk = chunks[row + SectionPos.blockToSectionCoord(worldX) - firstChunkX];
+                    // Match Level's bounds behavior when reading directly from the preflighted chunk.
+                    var state = level.isInValidBounds(position)
+                        ? chunk.getBlockState(position) : Blocks.VOID_AIR.defaultBlockState();
                     int light = level.getBrightness(LightLayer.BLOCK, position)
                         | level.getBrightness(LightLayer.SKY, position) << 4;
                     int first = cursor;

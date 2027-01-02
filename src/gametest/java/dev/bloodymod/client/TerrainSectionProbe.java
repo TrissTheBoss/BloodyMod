@@ -41,6 +41,7 @@ final class TerrainSectionProbe {
         long cutout = 0;
         int baseY = Math.floorDiv(client.player.blockPosition().getY(), 16) * 16;
         int cellsCount = TerrainSectionSnapshot.CELL_COUNT;
+        var snapshot = new TerrainSectionSnapshot();
         try (var arena = Arena.ofConfined()) {
             var cells = arena.allocate((long) cellsCount * TerrainSectionSnapshot.CELL_SIZE, 4);
             var quads = arena.allocate((long) TerrainSectionSnapshot.MAX_QUADS * TerrainSectionSnapshot.QUAD_SIZE, 4);
@@ -49,7 +50,7 @@ final class TerrainSectionProbe {
             for (int y = baseY - 48; y <= baseY; y += 16) {
                 for (int z = 0; z <= 16; z += 16) {
                     for (int x = -16; x <= 0; x += 16) {
-                        long count = TerrainSectionSnapshot.extract(client, x, y, z, cells, quads);
+                        long count = snapshot.extract(client, x, y, z, cells, quads);
                         if (count < 0) {
                             throw new IllegalStateException("Benchmark snapshot halo is unavailable");
                         }

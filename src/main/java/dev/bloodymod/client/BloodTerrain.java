@@ -31,6 +31,7 @@ final class BloodTerrain implements AutoCloseable {
     private final MemorySegment cells;
     private final MemorySegment quads;
     private final MemorySegment matrices;
+    private final TerrainSectionSnapshot snapshot = new TerrainSectionSnapshot();
     private final float[] matrixData = new float[32];
     private final LinkedHashSet<Section> dirty = new LinkedHashSet<>();
     private final ArrayList<Section> postponed = new ArrayList<>(SECTIONS_PER_FRAME);
@@ -110,7 +111,7 @@ final class BloodTerrain implements AutoCloseable {
             int z = section.z * 16;
             var profile = surface.frameProfile();
             long start = profile == null ? 0 : System.nanoTime();
-            long count = TerrainSectionSnapshot.extract(client, x, y, z, cells, quads);
+            long count = snapshot.extract(client, x, y, z, cells, quads);
             if (profile != null) {
                 profile.extractNs += System.nanoTime() - start;
             }

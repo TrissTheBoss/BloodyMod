@@ -34,6 +34,8 @@ The follow-up adds the frame profile, reusable Vulkan resources, two frame slots
 
 ## 2B. Scalable terrain pipeline
 
+The first [2B checkpoint](MILESTONE-2B.md) reuses the snapshot halo lookups and capture scratch and measures the change against the dense woodland baseline.
+
 - Keep Minecraft-dependent capture on permitted host threads. Transfer immutable snapshots into owned native or explicitly shared storage. Bound the work and completion queues, use world, resource and section generations, and cancel or discard superseded work. Budget capture and GPU upload separately by measured time and bytes. Publish completed meshes only when their generations still match.
 - Cache reusable baked-model geometry by resource generation. Supply compact model and variant references alongside dynamic light, tint, occlusion and offsets. Keep bounded explicit geometry for dynamic or unsupported models. Reuse per-block tint computations by state and tint index while preserving position-dependent colors. Skip idle scheduling allocations where profiling shows a benefit.
 - Suballocate resident geometry from reusable GPU buffers. Track range offset, length, capacity and last-use submission, and recycle ranges only after GPU completion. Keep mapped device-local memory as the preferred path. Try compatible host-visible memory for recoverable exhaustion as well as unavailable preferred types, and measure staged device-local uploads when appropriate.
