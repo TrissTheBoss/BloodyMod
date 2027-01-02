@@ -25,6 +25,7 @@ import static java.lang.foreign.ValueLayout.JAVA_SHORT;
 final class TerrainSectionSnapshot {
     private static final int HALO_EDGE = 18;
     private static final int HALO_CHUNKS = 3;
+    private static final int CACHED_TINT_INDICES = 8;
     static final int CELL_COUNT = HALO_EDGE * HALO_EDGE * HALO_EDGE;
     static final int CELL_SIZE = 8;
     static final int QUAD_SIZE = 88;
@@ -37,6 +38,7 @@ final class TerrainSectionSnapshot {
     private final BlockPos.MutableBlockPos position = new BlockPos.MutableBlockPos();
     private final RandomSource random = RandomSource.create();
     private final ArrayList<BlockStateModelPart> parts = new ArrayList<>();
+    private final int[] blockTints = new int[CACHED_TINT_INDICES];
 
     int extract(Minecraft client, int sectionX, int sectionY, int sectionZ,
                 MemorySegment cells, MemorySegment quads) {
@@ -65,6 +67,7 @@ final class TerrainSectionSnapshot {
                               int firstChunkX, int firstChunkZ, MemorySegment cells, MemorySegment quads) {
         var level = client.level;
         var models = client.getModelManager().getBlockStateModelSet();
+        var colors = client.getBlockColors();
         int cursor = 0;
         for (int y = -1; y <= 16; y++) {
             for (int z = -1; z <= 16; z++) {
@@ -86,6 +89,8 @@ final class TerrainSectionSnapshot {
                         random.setSeed(state.getSeed(position));
                         models.get(state).collectParts(random, parts);
                         var offset = state.getOffset(position);
+                        // Tint sources can read the world at this block position.
+                        int cachedTints = 0;
                         for (var part : parts) {
                             for (int face = 0; face <= FACES.length; face++) {
                                 for (var quad : part.getQuads(face < FACES.length ? FACES[face] : null)) {
@@ -93,10 +98,21 @@ final class TerrainSectionSnapshot {
                                     if (material.layer() == ChunkSectionLayer.TRANSLUCENT) {
                                         continue;
                                     }
-                                    int tint = material.isTinted()
-                                        ? client.getBlockColors().getTintSource(state, material.tintIndex())
-                                            .colorInWorld(state, level, position)
-                                        : 0xffffffff;
+                                    int tint = 0xffffffff;
+                                    if (material.isTinted()) {
+                                        int index = material.tintIndex();
+                                        if (index < 0 || index >= CACHED_TINT_INDICES) {
+                                            tint = colors.getTintSource(state, index).colorInWorld(state, level, position);
+                                        } else {
+                                            int bit = 1 << index;
+                                            if ((cachedTints & bit) == 0) {
+                                                blockTints[index] = colors.getTintSource(state, index)
+                                                    .colorInWorld(state, level, position);
+                                                cachedTints |= bit;
+                                            }
+                                            tint = blockTints[index];
+                                        }
+                                    }
                                     if (cursor >= MAX_QUADS) {
                                         throw new IllegalStateException("Terrain section exceeds the quad limit");
                                     }
