@@ -18,6 +18,7 @@ final class BloodTerrain implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger("BloodyMod");
     private static final int SECTIONS_PER_FRAME = 2;
     private static final long REBUILD_BUDGET_NS = 3_000_000;
+    private static final long ALLOCATION_RETRY_NS = 250_000_000;
 
     private record Section(int x, int y, int z) {
         int distance(Section center) {
@@ -42,6 +43,8 @@ final class BloodTerrain implements AutoCloseable {
     private boolean ready;
     private long revision;
     private int lastRetained;
+    private boolean allocationDeferred;
+    private long retryAllocationAt;
 
     BloodTerrain(int capacity, int radius, int below, int above) {
         long width = 2L * radius + 1;
@@ -103,6 +106,9 @@ final class BloodTerrain implements AutoCloseable {
         }
         var profile = surface.frameProfile();
         long rebuildStart = System.nanoTime();
+        if (allocationDeferred && !dirty.isEmpty() && rebuildStart - retryAllocationAt < 0) {
+            return;
+        }
         int attempted = 0;
         var pending = dirty.iterator();
         while (pending.hasNext() && attempted < SECTIONS_PER_FRAME) {
@@ -128,11 +134,20 @@ final class BloodTerrain implements AutoCloseable {
                 postponed.add(section);
                 continue;
             }
-            surface.uploadTerrainSection(x, y, z, cells, quads, count);
+            if (!surface.uploadTerrainSection(x, y, z, cells, quads, count)) {
+                postponed.add(section);
+                retryAllocationAt = System.nanoTime() + ALLOCATION_RETRY_NS;
+                if (!allocationDeferred) {
+                    LOGGER.warn("Blood terrain uploads deferred until Vulkan device memory is available");
+                    allocationDeferred = true;
+                }
+                break;
+            }
         }
         dirty.addAll(postponed);
         postponed.clear();
         if (dirty.isEmpty() && !ready) {
+            allocationDeferred = false;
             ready = true;
             revision++;
             LOGGER.info("Blood terrain section upload complete around {}, {}, {}", center.x, center.y, center.z);
@@ -211,6 +226,7 @@ final class BloodTerrain implements AutoCloseable {
         }
         center = null;
         ready = false;
+        allocationDeferred = false;
         lastRetained = 0;
         dirty.clear();
     }

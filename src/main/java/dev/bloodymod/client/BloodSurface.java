@@ -34,6 +34,7 @@ public final class BloodSurface implements GpuSurface {
     private static final Logger LOGGER = LoggerFactory.getLogger("BloodyMod");
     private static final int SUCCESS = 0;
     private static final int RECONFIGURE = 1;
+    private static final int TERRAIN_UPLOAD_DEFERRED = 4;
     private static final boolean DRAIN_HOST_FOR_TIMING = Boolean.getBoolean("bloodymod.terrainPassFixture")
         && "1".equals(System.getenv("BLOODYMOD_BENCHMARK_DRAIN_HOST"));
     private final Runnable stopClient;
@@ -93,7 +94,9 @@ public final class BloodSurface implements GpuSurface {
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         terrainLimits = "1".equals(System.getenv("BLOODYMOD_TERRAIN")) ? bind(exports, "bloodymod_terrain_limits",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS)) : null;
-        sectionGeneration = "1".equals(System.getenv("BLOODYMOD_TEST_STREAMING")) ? bind(exports,
+        boolean testSectionGenerations = "1".equals(System.getenv("BLOODYMOD_TEST_STREAMING"))
+            || "1".equals(System.getenv("BLOODYMOD_TEST_MEMORY_PRESSURE"));
+        sectionGeneration = testSectionGenerations ? bind(exports,
             "bloodymod_terrain_section_generation",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS)) : null;
         detailedTerrainTiming = TerrainPassBenchmark.bloodEnabled() && exports.find("bloodymod_terrain_draw_sample").isPresent();
@@ -236,21 +239,32 @@ public final class BloodSurface implements GpuSurface {
         }
     }
 
-    void uploadTerrainSection(int x, int y, int z, MemorySegment cells, MemorySegment quads, long count) {
+    boolean uploadTerrainSection(int x, int y, int z, MemorySegment cells, MemorySegment quads, long count) {
         try {
             long start = profile == null ? 0 : System.nanoTime();
-            int status = checked((int) uploadSection.invokeExact(token, x, y, z, cells,
-                (long) TerrainSectionSnapshot.CELL_COUNT, quads, count), "section upload");
+            int status = callTerrainSectionUpload(x, y, z, cells, quads, count);
+            if (profile != null) {
+                profile.sectionCallNs += System.nanoTime() - start;
+            }
+            if (status == TERRAIN_UPLOAD_DEFERRED) {
+                return false;
+            }
             if (status != SUCCESS) {
                 throw new IllegalStateException("Blood section upload returned " + status);
             }
             if (profile != null) {
-                profile.sectionCallNs += System.nanoTime() - start;
                 profile.rebuilt++;
             }
+            return true;
         } catch (Throwable failure) {
             throw new IllegalStateException("Blood could not upload a terrain section", failure);
         }
+    }
+
+    private int callTerrainSectionUpload(int x, int y, int z, MemorySegment cells, MemorySegment quads, long count)
+        throws Throwable {
+        return checked((int) uploadSection.invokeExact(token, x, y, z, cells,
+            (long) TerrainSectionSnapshot.CELL_COUNT, quads, count), "section upload");
     }
 
     void uploadTerrainCamera(double x, double y, double z, MemorySegment matrices) {

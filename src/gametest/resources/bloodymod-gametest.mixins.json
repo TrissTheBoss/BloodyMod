@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "package": "dev.bloodymod.client.gametest.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["BloodSurfaceUploadFaultMixin"],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -1,5 +1,7 @@
 namespace vulkan_probe
 
+priv const TERRAIN_UPLOAD_DEFERRED: i32 = 4
+
 @export("bloodymod_surface_create")
 pub fn surface_create(window: u64, module: u64, shader_path: [u8], mut token: u64) -> i32 {
     token = 0
@@ -205,6 +207,7 @@ pub fn terrain_section_upload(token: u64, x: i32, y: i32, z: i32, cells: [Terrai
             let origin = SectionOrigin { x: x, y: y, z: z }
             let status = match try store_section(mut arena, mut window, origin, mesh) {
                 .Ok(_) => 0,
+                .Err(.OutOfDeviceMemory) => TERRAIN_UPLOAD_DEFERRED,
                 .Err(_) => SURFACE_FAILURE,
             }
             if window.profiling { window.profile.upload_ns += std.perf.now_ns() - upload_start }

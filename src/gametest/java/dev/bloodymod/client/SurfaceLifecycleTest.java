@@ -140,6 +140,9 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
                     }
                     context.runOnClient(client -> terrainSurface(client).frameProfile().phase("unlabeled"));
                 }
+                if ("1".equals(System.getenv("BLOODYMOD_TEST_MEMORY_PRESSURE"))) {
+                    verifyUploadRecovery(context, world.getServer());
+                }
                 if ("1".equals(System.getenv("BLOODYMOD_TEST_STREAMING"))) {
                     verifyMissingHaloAcrossMove(context, world.getServer());
                 }
@@ -171,6 +174,46 @@ public final class SurfaceLifecycleTest implements FabricClientGameTest {
 
     private static long terrainRevision(Minecraft client) {
         return terrainSurface(client).terrainReadyRevision();
+    }
+
+    private static void verifyUploadRecovery(ClientGameTestContext context, TestServerContext server) {
+        int x = TerrainUploadFault.X;
+        int y = TerrainUploadFault.Y;
+        int z = TerrainUploadFault.Z;
+        long beforeEdit = context.computeOnClient(SurfaceLifecycleTest::terrainRevision);
+        server.runCommand("setblock -8 84 8 minecraft:diamond_block");
+        context.waitFor(client -> terrainRevision(client) > beforeEdit);
+        record Resident(long generation, long revision, long presentedFrames) {}
+        var old = context.computeOnClient(client -> {
+            var surface = terrainSurface(client);
+            long generation = surface.terrainSectionGeneration(x, y, z);
+            if (generation == 0) {
+                throw new IllegalStateException("Memory pressure fixture requires resident terrain");
+            }
+            TerrainUploadFault.arm();
+            var profile = surface.frameProfile();
+            return new Resident(generation, surface.terrainReadyRevision(), profile == null ? 0 : profile.frames);
+        });
+        try {
+            server.runCommand("setblock -8 84 8 minecraft:emerald_block");
+            context.waitFor(client -> TerrainUploadFault.attempts >= 2);
+            context.runOnClient(client -> {
+                var surface = terrainSurface(client);
+                var profile = surface.frameProfile();
+                if (surface.terrainSectionGeneration(x, y, z) != old.generation()
+                    || surface.terrainReadyRevision() != 0
+                    || !surface.isTerrainSectionPending(x / 16, y / 16, z / 16)
+                    || TerrainUploadFault.firstRetryIntervalNs < 250_000_000
+                    || (profile != null && profile.frames <= old.presentedFrames())) {
+                    throw new IllegalStateException("Terrain allocation retry did not retain and present the old mesh");
+                }
+            });
+        } finally {
+            context.runOnClient(client -> TerrainUploadFault.disarm());
+        }
+        context.waitFor(client -> terrainRevision(client) > old.revision()
+            && terrainSurface(client).terrainSectionGeneration(x, y, z) > old.generation());
+        LOGGER.info("Blood preserved and presented terrain during memory pressure, then rebuilt it after recovery");
     }
 
     private static void verifyMissingHaloAcrossMove(ClientGameTestContext context, TestServerContext server) {

@@ -48,10 +48,18 @@ Rebuild CPU time sums snapshot extraction and the native section call. The movin
 
 ## Mapped buffer allocation fallback
 
-Blood tries compatible host-visible, coherent device-local types first for terrain vertices and indices. If an allocation returns `VK_ERROR_OUT_OF_DEVICE_MEMORY`, it tries the remaining compatible types once each, including host-visible, coherent memory. Host buffers that do not request device-local memory try compatible types in Vulkan's reported order. Other Vulkan errors stop the retry. If all attempted types are exhausted, Blood reports a distinct error internally and uses the existing surface failure status at the ABI.
+Blood tries compatible host-visible, coherent device-local types first for terrain vertices and indices. If an allocation returns `VK_ERROR_OUT_OF_DEVICE_MEMORY`, it tries the remaining compatible types once each, including host-visible, coherent memory. Host buffers that do not request device-local memory try compatible types in Vulkan's reported order. Other Vulkan errors stop the retry. If all attempted types are exhausted, Blood reports a distinct error internally.
 
 Two native tests inject allocation results. They verify preferred ordering, retry through device-memory exhaustion, exclusion of incompatible types, exhaustion reporting, and immediate termination on a device-loss result. The indexed Vulkan probe exercised the rebuilt allocator on hardware. The test did not exhaust the real GPU heaps.
 
 The locked `native/build.ps1` run passed nine native tests, checks, lint with advisory findings and all builds with Blood 0.0.26 (`2be6ca2d`, store vintage `33f2e756`) and the `std-store-0.0.26-99ce75448415` sysroot. The Win64 C ABI smoke test and Khronos 1.4.309 header layout checks passed.
 
 Direct and batched `gradlew.bat build runClientGameTest --offline --no-daemon` runs passed with Khronos Vulkan synchronization validation. Both modes recovered pending terrain after a missing chunk, passed four resize, minimize and restore cycles, and released all section geometry on two world exits.
+
+## Terrain upload recovery
+
+Section upload returns ABI status 4 when its buffer allocation runs out of compatible device memory. Blood commits the replacement only after both geometry layers have uploaded successfully. The host moves the failed section to the end of the pending queue and pauses rebuild attempts for at least 250 ms. Presentation, camera updates and region evictions continue. The host captures current block data again on retry and advances the ready revision when the pending queue drains.
+
+Set `BLOODYMOD_TEST_MEMORY_PRESSURE=1` for the Fabric lifecycle game test. A game-test-only mixin injects status 4 at the upload boundary for one resident section on successive attempts. The test checks that presents continue, the prior generation stays resident, the retry is paced, and the section publishes a new generation once the injection is released. Native allocator tests separately inject Vulkan allocation failures.
+
+The locked `native/build.ps1` workflow passed nine native tests, checks, lint with advisory findings and all builds with Blood 0.0.26 (`2be6ca2d`, store vintage `33f2e756`) and the `std-store-0.0.26-99ce75448415` sysroot. Win64 ABI smoke and Vulkan header layout checks passed. Direct and batched `gradlew.bat build runClientGameTest --offline --no-daemon` runs passed the memory pressure and missing-halo tests under Vulkan synchronization validation. Both also passed resize, minimize and restore, dimension switching, and two world exits that released all section geometry.

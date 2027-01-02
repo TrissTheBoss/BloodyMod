@@ -6,6 +6,7 @@
   "entrypoints": {
     "fabric-client-gametest": ["dev.bloodymod.client.SurfaceLifecycleTest"]
   },
+  "mixins": ["bloodymod-gametest.mixins.json"],
   "depends": {
     "bloodymod": "0.1.0"
   }
